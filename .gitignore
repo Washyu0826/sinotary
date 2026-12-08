@@ -10,3 +10,4 @@ tests/bench_runs/
 sinotary-doctor.json
 *.pem
 .env
+demo/_run*.log
