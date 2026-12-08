@@ -23,7 +23,9 @@ from pathlib import Path
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 DEFAULT_CONFIDENTIAL = ["*.kicad_sch", "*.kicad_pcb", "*.kicad_sym", "*.kicad_mod", "*.net", "*.sch", "*.brd"]
-MIN_HITS = 3          # 一個請求裡要比中幾個機密 UUID 才算（避免偶然提到一兩個 ID）
+MIN_HITS = 2          # 一個請求裡要比中幾個機密 UUID 才算（UUID 是隨機產生的，比中兩個幾乎不可能是巧合）
+MIN_COORD_HITS = 6    # 或比中幾組 PCB 高精度座標（銅箔、走線的位置，每塊板子都不一樣）
+COORD_RE = re.compile(r"\(xy (-?\d+\.\d{4,}) (-?\d+\.\d{4,})\)")
 SKIP_DIRS = {".git", ".sinotary", ".claude", "node_modules", "__pycache__"}
 # 送到地端時保留的欄位；Claude Code 的雲端專屬欄位（thinking、context_management…）地端伺服器多半不認得
 KEEP_FIELDS = {"model", "messages", "system", "tools", "tool_choice", "max_tokens", "stream", "temperature",
@@ -51,6 +53,7 @@ def build_index(project: str | Path, patterns: list[str] | None = None, generic:
     project = Path(project).resolve()
     patterns = patterns or DEFAULT_CONFIDENTIAL
     fps: dict[str, str] = {}
+    coords: dict[str, str] = {}
     files = []
     for p in _iter_confidential(project, patterns):
         try:
@@ -60,13 +63,17 @@ def build_index(project: str | Path, patterns: list[str] | None = None, generic:
         rel = p.relative_to(project).as_posix()
         n = 0
         for u in set(UUID_RE.findall(text)):
-            if generic and u.lower() in generic:
+            if (generic and u.lower() in generic) or u.strip("0-") == "":
                 continue
             fps.setdefault(_h(u), rel)
             n += 1
-        files.append({"path": rel, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "uuids": n})
-    return {"version": 1, "built": time.time(), "patterns": patterns, "min_hits": MIN_HITS,
-            "files": files, "fingerprints": fps}
+        nc = 0
+        for x, y in set(COORD_RE.findall(text)):  # PCB 的高精度座標（銅箔填充、走線）：沒有 UUID 的大段內容靠它
+            coords.setdefault(_h(f"{x},{y}"), rel)
+            nc += 1
+        files.append({"path": rel, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "uuids": n, "coords": nc})
+    return {"version": 2, "built": time.time(), "patterns": patterns, "min_hits": MIN_HITS,
+            "min_coord_hits": MIN_COORD_HITS, "files": files, "fingerprints": fps, "coords": coords}
 
 
 def save_index(state_dir: Path, idx: dict) -> Path:
@@ -126,15 +133,22 @@ def scan(body: bytes, idx: dict | None) -> dict:
     """回傳 {'hits': 比中的 UUID 數, 'files': 來自哪些機密檔, 'confidential': bool}。"""
     if not idx or not idx.get("fingerprints"):
         return {"hits": 0, "files": [], "confidential": False}
-    fps = idx["fingerprints"]
+    fps, cfp = idx["fingerprints"], idx.get("coords") or {}
     seen: dict[str, str] = {}
+    cseen: dict[str, str] = {}
     for v in _decoded_views(body):
         for u in UUID_RE.findall(v):
             h = _h(u)
             if h in fps:
                 seen[h] = fps[h]
-    files = sorted(set(seen.values()))
-    return {"hits": len(seen), "files": files, "confidential": len(seen) >= idx.get("min_hits", MIN_HITS)}
+        if cfp and "(xy " in v:
+            for x, y in COORD_RE.findall(v):
+                h = _h(f"{x},{y}")
+                if h in cfp:
+                    cseen[h] = cfp[h]
+    files = sorted(set(seen.values()) | set(cseen.values()))
+    conf = len(seen) >= idx.get("min_hits", MIN_HITS) or len(cseen) >= idx.get("min_coord_hits", MIN_COORD_HITS)
+    return {"hits": len(seen), "coord_hits": len(cseen), "files": files, "confidential": conf}
 
 
 # ---------- 對話鎖定 ----------

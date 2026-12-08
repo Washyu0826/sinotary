@@ -1,0 +1,40 @@
+{
+ "index": {
+  "files": 6,
+  "fingerprints": 13864,
+  "coords": 65268,
+  "min_hits": 2
+ },
+ "detection": {
+  "5_lines": {
+   "detected": 304,
+   "total": 1000,
+   "rate": 0.304
+  },
+  "10_lines": {
+   "detected": 720,
+   "total": 1000,
+   "rate": 0.72
+  },
+  "32_lines": {
+   "detected": 1000,
+   "total": 1000,
+   "rate": 1.0
+  },
+  "100_lines": {
+   "detected": 998,
+   "total": 1000,
+   "rate": 0.998
+  }
+ },
+ "false_positive": {
+  "flagged": 0,
+  "total": 2460,
+  "rate": 0.0
+ },
+ "speed_ms": {
+  "32_lines": 0.03,
+  "500KB": 4.3,
+  "4MB_pcb": 176.67
+ }
+}
