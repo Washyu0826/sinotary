@@ -1,0 +1,24 @@
+{
+ "proxy": {
+  "requests": 100,
+  "first_byte_overhead_ms_median": 1.93,
+  "total_overhead_ms_median": 2.37,
+  "total_overhead_ms_p95": 3.61,
+  "direct_total_ms_median": 243.65,
+  "note": "假上游每個 SSE 事件間隔 20 ms；經過代理的請求另含 2.4 KB 工具結果供政策引擎做出處追蹤"
+ },
+ "hook": {
+  "runs": 30,
+  "hook_ms_median": 32.8,
+  "hook_ms_p95": 40.0,
+  "python_startup_ms_median": 12.1,
+  "hook_logic_ms_median": 20.7
+ },
+ "observer": {
+  "seconds": 20,
+  "cpu_percent_mean": 1.9,
+  "cpu_percent_max": 3.0,
+  "rss_mb_max": 43.2,
+  "backend": "psutil 輪詢（100 ms 程序／250 ms 網路）"
+ }
+}

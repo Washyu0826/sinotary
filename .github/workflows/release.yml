@@ -1,0 +1,56 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - run: |
+          python tests/test_policy.py
+          python tests/test_redact.py
+          python tests/test_anchor.py
+          python tests/test_etw_parse.py
+          python tests/test_attacks.py
+          python tests/test_proxy.py
+          python tests/test_circuit.py
+        shell: bash
+
+  build-exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
+      - name: Smoke test
+        run: |
+          dist\sinotary.exe --help
+          mkdir C:\sinotary-smoke
+          dist\sinotary.exe --project C:\sinotary-smoke init --signer ecdsa
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sinotary-windows
+          path: dist/sinotary.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/sinotary.exe

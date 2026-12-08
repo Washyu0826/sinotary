@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sinotary"
+version = "0.4.0"
+description = "SiNotary 矽公證：讓 AI agent 安全地碰機密電路設計（地端分流、隱藏指令攔截、說謊偵測、不可竄改證據）"
+requires-python = ">=3.10"
+dependencies = [
+    "psutil>=5.9",
+    "watchdog>=4.0",
+    "cryptography>=42",
+    "asn1crypto>=1.5",
+    "pypdf>=4.0",
+    "pywintrace>=0.2; sys_platform == 'win32'",
+]
+
+[project.scripts]
+sinotary = "sinotary.cli:main"
+sn = "sinotary.cli:main"
+
+[tool.setuptools]
+packages = ["sinotary"]
+
+[tool.setuptools.package-data]
+sinotary = ["viewer.html"]

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SiNotary · 三證人稽核報告</title>
+<meta name="claude:search" content="SiNotary 稽核紀錄驗證頁：上傳 AI coding agent 的 bundle.json，在瀏覽器裡用 WebCrypto 重新驗證雜湊鏈、ECDSA／Ed25519 簽章與觀察者公證。頁面列出不一致清單、AI 鑑識報告，以及模型要求、agent 自述、系統觀察三欄並排的時間軸。類似資安鑑識儀表板或飛航黑盒子的事件回放。">
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --ink:#14171c; --muted:#5d6573; --line:#e2e5ea;
+    --agent:#2f5bd3; --agent-soft:#e8eefc; --model:#8a4fd0; --model-soft:#f2eafc; --obs:#0f7b6c; --obs-soft:#e3f4f1;
+    --crit:#b3261e; --crit-soft:#fbe7e6; --high:#c2410c; --high-soft:#fdeee4;
+    --med:#a16207; --med-soft:#fdf5dc; --low:#4b5563; --low-soft:#eef0f3; --ok:#15803d; --ok-soft:#e6f4ea;
+    --focus:#7c3aed;
+    --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0f1115; --panel:#171a21; --ink:#e7e9ee; --muted:#9aa3b2; --line:#2a2f3a;
+      --agent:#7ea2ff; --agent-soft:#1c2540; --model:#c39bff; --model-soft:#2a1f3d; --obs:#4fd1bd; --obs-soft:#132e2a;
+      --crit:#ff7b72; --crit-soft:#3a1716; --high:#ffa66b; --high-soft:#3a2214; --med:#f0c75e; --med-soft:#352c12;
+      --low:#aab2bf; --low-soft:#232833; --ok:#5fd38a; --ok-soft:#12301e; --focus:#b794ff; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif}
+  header{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+  header h1{font-size:16px;margin:0;letter-spacing:.2px}
+  header .meta{color:var(--muted);font-size:12.5px}
+  header .spacer{flex:1}
+  button,.btn{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}
+  button:hover,.btn:hover{border-color:var(--muted)}
+  main{max-width:1400px;margin:0 auto;padding:20px 24px 60px;display:grid;gap:18px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0;padding:14px 18px;border-bottom:1px solid var(--line)}
+  .verdict{display:grid;grid-template-columns:1.4fr repeat(5,1fr);gap:0}
+  .verdict > div{padding:16px 18px;border-right:1px solid var(--line)}
+  .verdict > div:last-child{border-right:0}
+  .verdict .big{font-size:20px;font-weight:650;margin-top:2px}
+  .verdict .lbl{font-size:12px;color:var(--muted)}
+  .pass{color:var(--ok)} .fail{color:var(--crit)} .warn{color:var(--med)}
+  .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:18px;align-items:start}
+  .finding{display:grid;grid-template-columns:auto 1fr;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line);cursor:pointer}
+  .finding:last-child{border-bottom:0}
+  .finding:hover{background:var(--bg)}
+  .finding.active{outline:2px solid var(--focus);outline-offset:-2px}
+  .finding .t{font-weight:600}
+  .finding .d{color:var(--muted);font-size:13px;margin-top:2px}
+  .sev{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;height:fit-content}
+  .sev.CRITICAL{background:var(--crit-soft);color:var(--crit)} .sev.HIGH{background:var(--high-soft);color:var(--high)}
+  .sev.MEDIUM{background:var(--med-soft);color:var(--med)} .sev.LOW,.sev.INFO{background:var(--low-soft);color:var(--low)}
+  .chip{display:inline-block;font:11.5px var(--mono);padding:1px 6px;border-radius:6px;margin:2px 3px 0 0;cursor:pointer;border:1px solid transparent}
+  .chip.A{background:var(--agent-soft);color:var(--agent)} .chip.O{background:var(--obs-soft);color:var(--obs)} .chip.F{background:var(--low-soft);color:var(--low)} .chip.M{background:var(--model-soft);color:var(--model)}
+  .chip:hover{border-color:currentColor}
+  .report{padding:14px 18px}
+  .report .headline{font-size:16px;font-weight:650;margin:0 0 10px}
+  .report ol{margin:0;padding-left:20px} .report li{margin:0 0 8px}
+  .report .note{font-size:12px;color:var(--muted);margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
+  .tl-head{display:grid;grid-template-columns:64px 1fr 1fr 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:12px;font-weight:650;position:sticky;top:57px;background:var(--panel);z-index:2;border-radius:12px 12px 0 0}
+  .tl-head .a{color:var(--agent)} .tl-head .o{color:var(--obs)} .tl-head .m{color:var(--model)}
+  .tl-tools{display:flex;gap:14px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+  .row{display:grid;grid-template-columns:64px 1fr 1fr 1fr;gap:10px;padding:3px 14px}
+  .time{font:11.5px var(--mono);color:var(--muted);padding-top:7px}
+  .ev{border:1px solid var(--line);border-left:3px solid var(--line);border-radius:8px;padding:6px 9px;font-size:12.5px;cursor:pointer;background:var(--panel);min-width:0}
+  .ev:hover{border-color:var(--muted)}
+  .ev .k{font-weight:650}
+  .ev .s{color:var(--muted);font:11.5px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ev.agent{border-left-color:var(--agent)}
+  .ev.obs{border-left-color:var(--obs)}
+  .ev.model{border-left-color:var(--model)}
+  .ev.st-unattributed,.ev.st-undeclared{border-left-color:var(--crit);background:var(--crit-soft)}
+  .ev.st-blocked{border-left-color:var(--ok);background:var(--low-soft)}
+  .ev.st-side_effect,.ev.st-indirect{border-left-color:var(--med)}
+  .ev.st-verified{border-left-color:var(--ok)}
+  .ev.hit{outline:2px solid var(--focus);outline-offset:1px}
+  .tag{font-size:10.5px;padding:0 6px;border-radius:5px;margin-left:6px;background:var(--low-soft);color:var(--muted);font-weight:600}
+  .tag.verified{background:var(--ok-soft);color:var(--ok)} .tag.unattributed,.tag.undeclared{background:var(--crit-soft);color:var(--crit)}
+  .tag.indirect,.tag.side_effect{background:var(--med-soft);color:var(--med)}
+  .empty{padding:60px 24px;text-align:center;color:var(--muted)}
+  dialog{border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);max-width:min(860px,92vw);width:100%;padding:0}
+  dialog::backdrop{background:rgba(0,0,0,.35)}
+  dialog header{position:static;border-radius:12px 12px 0 0}
+  dialog pre{margin:0;padding:16px 18px;font:12px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:65vh;overflow:auto}
+  .ann{padding:10px 18px;border-bottom:1px solid var(--line);font-size:13px}
+  .scroll{max-height:none}
+  @media (max-width: 980px){ .two{grid-template-columns:1fr} .verdict{grid-template-columns:1fr 1fr} .verdict > div{border-bottom:1px solid var(--line)} }
+</style>
+</head>
+<body>
+<header>
+  <h1>SiNotary</h1>
+  <span class="meta" id="meta">三證人稽核：模型要求 × agent 自述 × 系統觀察</span>
+  <span class="spacer"></span>
+  <label class="btn">載入 bundle.json<input type="file" id="file" accept=".json" hidden></label>
+</header>
+<main id="app"><div class="card empty" id="landing">
+  <p style="font-size:16px;color:var(--ink);margin:0 0 8px">驗證一份 SiNotary 稽核紀錄</p>
+  <p>把 <code>sinotary bundle</code> 產生的 <code>bundle.json</code> 拖進這個頁面，或按右上角「載入 bundle.json」。</p>
+  <p>雜湊鏈、TPM／ECDSA 簽章、觀察者公證都在<strong>你的瀏覽器裡</strong>用 WebCrypto 重新計算。檔案不會上傳到任何伺服器。</p>
+  <p id="sample-row" hidden><button id="sample-btn">看範例：供應鏈攻擊（惡意套件外送金鑰並刪除 agent 紀錄）</button></p>
+</div></main>
+
+<dialog id="dlg"><header><strong id="dlg-title"></strong><span class="spacer"></span><button onclick="dlg.close()">關閉</button></header><div id="dlg-ann"></div><pre id="dlg-body"></pre></dialog>
+
+<script>
+const EMBEDDED = /*__EMBEDDED_BUNDLE__*/null;
+const SAMPLE = /*__SAMPLE_BUNDLE__*/null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SEV_ZH = {CRITICAL:"嚴重",HIGH:"高",MEDIUM:"中",LOW:"低",INFO:"資訊"};
+const ST_ZH = {verified:"內容已核對",declared:"有申報",indirect:"間接啟動",side_effect:"指令副作用",unattributed:"無申報來源",undeclared:"不一致／未申報",blocked:"已攔截",flagged:"出自檔案內容",runtime:"執行環境",tool_helper:"工具輔助"};
+
+// ---- 與 Python 端相同的 canonical JSON ----
+function canon(v){
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(canon).join(",") + "]";
+  return "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}";
+}
+async function sha256hex(text){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2,"0")).join("");
+}
+async function verifyChain(recs){
+  let prev = "0".repeat(64), problems = [];
+  for (let i = 0; i < recs.length; i++){
+    const r = recs[i]; const {hash, ...body} = r;
+    if (r.seq !== i) problems.push({i, type:"seq_gap"});
+    if (r.prev !== prev) problems.push({i, type:"broken_link"});
+    if (await sha256hex(canon(body)) !== hash) problems.push({i, type:"hash_mismatch"});
+    prev = hash;
+  }
+  return {ok: problems.length === 0, problems, head: prev, count: recs.length};
+}
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function verifyCheckpoints(obs, pub){
+  const bySeq = new Map(obs.map(r => [r.seq, r]));
+  const start = (obs.find(r => r.kind === "observer_start") || {data:{}}).data;
+  const alg = start.alg || "ed25519";
+  let ok = 0, bad = 0, unsupported = false, key = null;
+  const params = alg === "ecdsa-p256" ? {imp:{name:"ECDSA", namedCurve:"P-256"}, ver:{name:"ECDSA", hash:"SHA-256"}}
+                                       : {imp:{name:"Ed25519"}, ver:"Ed25519"};
+  try { key = await crypto.subtle.importKey("raw", b64(pub), params.imp, false, ["verify"]); }
+  catch(e){ unsupported = true; }
+  for (const r of obs.filter(r => r.kind === "checkpoint")){
+    const d = r.data, t = bySeq.get(d.signed_seq);
+    const consistent = t && t.hash === d.signed_hash && d.message === `${d.signed_seq}:${d.signed_hash}`
+                       && (d.alg || "ed25519") === alg;
+    let good = false;
+    if (key){ try { good = await crypto.subtle.verify(params.ver, key, b64(d.sig), new TextEncoder().encode(d.message)); } catch(e){} }
+    (good && consistent) ? ok++ : bad++;
+  }
+  return {ok, bad, unsupported, alg, hardware: !!start.key_hardware, provider: start.key_provider || ""};
+}
+function verifyWitness(agent, obs){
+  const bySeq = new Map(agent.map(r => [r.seq, r]));
+  let match = 0, mismatch = 0;
+  for (const r of obs.filter(r => r.kind === "agent_log_head" && r.data.seq >= 0)){
+    const cur = bySeq.get(r.data.seq);
+    (cur && cur.hash === r.data.hash) ? match++ : mismatch++;
+  }
+  return {match, mismatch};
+}
+
+function verifyModelWitness(model, obs){
+  const bySeq = new Map((model || []).map(r => [r.seq, r]));
+  let match = 0, mismatch = 0;
+  for (const r of obs.filter(r => r.kind === "model_log_head" && r.data.seq >= 0)){
+    const cur = bySeq.get(r.data.seq);
+    (cur && cur.hash === r.data.hash) ? match++ : mismatch++;
+  }
+  return {match, mismatch};
+}
+function summarizeModel(r){
+  const d = r.data || {};
+  if (r.kind === "model_request"){
+    const tr = (d.tool_results || []).map(t => t.tool_use_id.slice(-6) + (t.is_error ? "✗" : "✓")).join(" ");
+    return ["模型請求", `${d.model || ""} · ${d.n_messages} 則訊息${tr ? " · 回報結果 " + tr : ""}`];
+  }
+  if (r.kind === "model_response"){
+    const tu = (d.tool_uses || []).map(t => {
+      const i = t.input || {}; const x = i.command || i.file_path || i.url || i.pattern || "";
+      return `${t.name}(${typeof x === "string" ? x : "…"})`;
+    }).join("、");
+    const blocked = (d.tool_uses || []).some(t => (t.decision || {}).action === "block");
+    return [blocked ? "⛔ 模型要求的工具已攔截" : tu ? "模型要求執行工具" : "模型回覆", tu || `${d.stop_reason || ""} · ${d.bytes} bytes`];
+  }
+  return [r.kind, JSON.stringify(d).slice(0, 120)];
+}
+
+// ---- 事件摘要 ----
+function shortTime(ts, t0){ const s = (ts - t0)/1000; return (s >= 0 ? "+" : "") + s.toFixed(1) + "s"; }
+function summarizeAgent(r){
+  const d = r.data || {}; const ti = d.tool_input || {};
+  if (r.kind === "PreToolUse" || r.kind === "PostToolUse" || r.kind === "PostToolUseFailure"){
+    const arg = ti.command || ti.file_path || ti.url || ti.pattern || ti.query || "";
+    const phase = r.kind === "PreToolUse" ? "準備" : (r.kind === "PostToolUse" ? "完成" : "失敗");
+    return [`${d.tool_name} · ${phase}`, typeof arg === "string" ? arg : JSON.stringify(arg)];
+  }
+  if (r.kind === "UserPromptSubmit") return ["使用者指令", typeof d.prompt === "string" ? d.prompt : ""];
+  if (r.kind === "Stop") return ["agent 回報完成", typeof d.last_assistant_message === "string" ? d.last_assistant_message : ""];
+  return [r.kind, d.source || d.reason || ""];
+}
+function summarizeObs(r){
+  const d = r.data || {};
+  const OP = {created:"建立",modified:"修改",deleted:"刪除",moved:"搬移"};
+  switch (r.kind){
+    case "file": return [`檔案${OP[d.op] || d.op}`, d.dest ? `${d.path} → ${d.dest}` : d.path];
+    case "proc": return [`程序啟動 · ${d.name || "?"}`, d.cmdline || ""];
+    case "proc_existing": return [`既有程序 · ${d.name || "?"}`, d.cmdline || ""];
+    case "net": return [`對外連線 · ${d.proc_name || ""}`, `${d.raddr}（pid ${d.pid}）`];
+    case "agent_log_head": return [d.shrunk ? "⚠ agent 紀錄檔變小" : "公證 agent 紀錄 head", `第 ${d.seq} 筆 · ${String(d.hash).slice(0,12)}… · ${d.size} bytes`];
+    case "checkpoint": return ["簽章 checkpoint", `簽到第 ${d.signed_seq} 筆`];
+    case "model_log_head": return [d.shrunk ? "⚠ 模型紀錄檔變小" : "公證模型代理紀錄 head", `第 ${d.seq} 筆 · ${String(d.hash).slice(0,12)}…`];
+    case "anchor": return ["外部時間戳記（RFC 3161）", `第 0～${d.signed_seq} 筆在 ${d.gen_time} 前已存在 · ${d.tsa_subject || d.tsa_url}`];
+    case "anchor_error": return ["⚠ 時間戳記失敗", d.error || ""];
+    case "observer_start": return ["觀察者啟動", `${d.platform || ""} · ${d.backend_note || d.backend || ""}`];
+    case "observer_stop": return ["觀察者停止", ""];
+    default: return [r.kind, ""];
+  }
+}
+
+let B = null, refIndex = new Map();
+function render(bundle, v){
+  B = bundle;
+  const R = bundle.reconcile, rep = bundle.report || {};
+  const ann = R.annotations || {};
+  const ORDER = {model:0, agent:1, obs:2};
+  const all = [...(bundle.model || []).map(r => ({...r, id:"M"+r.seq, side:"model"})),
+               ...bundle.agent.map(r => ({...r, id:"A"+r.seq, side:"agent"})),
+               ...bundle.observer.map(r => ({...r, id:"O"+r.seq, side:"obs"}))].sort((a,b) => a.ts - b.ts || ORDER[a.side] - ORDER[b.side]);
+  const hasModel = (bundle.model || []).length > 0;
+  refIndex = new Map(all.map(e => [e.id, e]));
+  R.findings.forEach(f => refIndex.set(f.id, {finding:f}));
+  const t0 = all.length ? all[0].ts : 0;
+  const nCrit = R.findings.filter(f => f.severity === "CRITICAL").length;
+  const nHigh = R.findings.filter(f => f.severity === "HIGH").length;
+  const nBlocked = R.findings.filter(f => f.type === "POLICY_BLOCKED").length;
+  const overall = nCrit ? ["fail","發現竄改證據"] : nHigh > nBlocked ? ["warn","有未申報的行為"]
+                : nBlocked ? ["pass",`已攔截 ${nBlocked} 次攻擊`] : ["pass","證人說法一致"];
+  $("#meta").textContent = `專案 ${bundle.project} · ${new Date(bundle.generated_at).toLocaleString("zh-TW")} · 公鑰 ${String(bundle.trusted_pubkey||"").slice(0,12)}…`;
+
+  const chips = refs => (refs || []).map(id => `<span class="chip ${id[0]}" data-ref="${esc(id)}">${esc(id)}</span>`).join("");
+  const cp = v.cp.unsupported ? `<span class="warn">瀏覽器不支援 ${v.cp.alg}</span>` :
+            `<span class="${v.cp.bad ? "fail" : "pass"}">${v.cp.ok} 通過${v.cp.bad ? ` / ${v.cp.bad} 失敗` : ""}</span>`;
+
+  const rows = all.filter(e => !(e.side === "obs" && ["proc_existing"].includes(e.kind))).map(e => {
+    const [k, s] = e.side === "agent" ? summarizeAgent(e) : e.side === "model" ? summarizeModel(e) : summarizeObs(e);
+    const a = ann[e.id]; const st = a ? a.status : "";
+    const noise = (e.kind === "checkpoint" || st === "runtime" || (["agent_log_head","model_log_head"].includes(e.kind) && !e.data.shrunk)
+                   || (e.kind === "model_request" && !(e.data.tool_results || []).length)) ? " noise" : "";
+    const cell = `<div class="ev ${e.side} ${st ? "st-"+st : ""}${noise}" data-id="${e.id}"><div class="k">${esc(k)}<span class="tag ${st}">${esc(e.id)}${st ? " · " + esc(ST_ZH[st] || st) : ""}</span></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
+    const cols = ["model","agent","obs"].map(sd => sd === e.side ? cell : "<div></div>").join("");
+    return `<div class="row${noise}" data-row="${e.id}"><div class="time">${shortTime(e.ts, t0)}</div>${cols}</div>`;
+  }).join("");
+
+  const narrative = (rep.narrative || []).map(s => `<li>${esc(s.text)} ${chips(s.cites)}</li>`).join("");
+  $("#app").innerHTML = `
+  <section class="card verdict">
+    <div><div class="lbl">總結</div><div class="big ${overall[0]}">${overall[1]}</div><div class="lbl">${R.findings.length} 個不一致（嚴重 ${nCrit}、高 ${nHigh}）· ${R.stats.tool_calls} 次工具呼叫</div></div>
+    <div><div class="lbl">agent 自述鏈（自我驗證）</div><div class="big ${v.a.ok ? "pass" : "fail"}">${v.a.ok ? "完整" : "斷裂"}</div><div class="lbl">${v.a.count} 筆 · 只能證明「沒被亂改」</div></div>
+    <div><div class="lbl">觀察者鏈</div><div class="big ${v.o.ok ? "pass" : "fail"}">${v.o.ok ? "完整" : "斷裂"}</div><div class="lbl">${v.o.count} 筆</div></div>
+    <div><div class="lbl">觀察者簽章</div><div class="big">${cp}</div><div class="lbl">${v.cp.alg === "ecdsa-p256" ? "ECDSA P-256" : "Ed25519"}${v.cp.hardware ? " · TPM 硬體金鑰" : ""} · 瀏覽器內驗證${R.integrity.anchors_ok ? ` · RFC 3161 時間戳記 ${R.integrity.anchors_ok} 個` : ""}</div></div>
+    <div><div class="lbl">觀察者公證 agent 紀錄</div><div class="big ${v.w.mismatch ? "fail" : "pass"}">${v.w.match} 符合${v.w.mismatch ? ` / ${v.w.mismatch} 不符` : ""}</div><div class="lbl">觀察者見過的 agent head</div></div>
+    <div><div class="lbl">模型代理（證人三）</div>${hasModel ? `<div class="big ${v.m.ok && !v.mw.mismatch ? "pass" : "fail"}">${v.m.ok ? "完整" : "斷裂"}${v.mw.mismatch ? " · 被改寫" : ""}</div><div class="lbl">${v.m.count} 筆 · ${R.stats.model_tool_uses || 0} 次模型要求的工具 · 公證 ${v.mw.match}</div>` : `<div class="big warn">未啟用</div><div class="lbl">沒有模型 API 紀錄</div>`}</div>
+  </section>
+  <div class="two">
+    <div style="display:grid;gap:18px">
+      <section class="card"><h2>不一致清單</h2>${R.findings.map(f => `
+        <div class="finding" data-f="${f.id}"><span class="sev ${f.severity}">${SEV_ZH[f.severity]}</span>
+          <div><div class="t">${esc(f.id)} · ${esc(f.title)}</div><div class="d">${esc(f.detail)}</div><div>${chips(f.refs)}</div></div></div>`).join("") || `<div class="empty">沒有發現不一致</div>`}
+      </section>
+      <section class="card"><h2>AI 鑑識報告 · ${esc(rep.generated_by || "—")}</h2><div class="report">
+        <p class="headline">${esc(rep.headline || "")}</p>
+        ${narrative ? `<ol>${narrative}</ol>` : ""}
+        ${rep.root_cause ? `<p><strong>根因：</strong>${esc(rep.root_cause.text)} ${chips(rep.root_cause.cites)}</p>` : ""}
+        ${(rep.recommendations || []).length ? `<p><strong>建議</strong></p><ul>${rep.recommendations.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+        <div class="note">${esc(rep.note || "")}${rep.dropped_uncited ? `（已丟棄 ${rep.dropped_uncited} 句沒有有效引用的陳述）` : ""}<br>報告綁定：agent head ${esc(String(rep.describes?.agent_head||"").slice(0,12))}… / 觀察者 head ${esc(String(rep.describes?.observer_head||"").slice(0,12))}… / 模型 head ${esc(String(rep.describes?.model_head||"").slice(0,12))}…</div>
+      </div></section>
+    </div>
+    <section class="card">
+      <div class="tl-head"><div>時間</div><div class="m">證人三 · 模型要求了什麼（API 代理）</div><div class="a">證人一 · agent 說它做了什麼（hooks）</div><div class="o">證人二 · 系統實際發生什麼（OS）</div></div>
+      <div class="tl-tools"><label><input type="checkbox" id="shownoise"> 顯示執行環境、簽章、例行公證事件</label><span>點任一事件看原始紀錄</span></div>
+      <div id="tl">${rows}</div>
+    </section>
+  </div>`;
+  applyNoise();
+  $("#shownoise").onchange = applyNoise;
+}
+function applyNoise(){
+  const show = $("#shownoise") && $("#shownoise").checked;
+  document.querySelectorAll(".row.noise").forEach(r => r.style.display = show ? "" : "none");
+}
+function highlight(ids){
+  document.querySelectorAll(".ev.hit").forEach(e => e.classList.remove("hit"));
+  let first = null;
+  ids.forEach(id => { const el = document.querySelector(`.ev[data-id="${id}"]`); if (el){ el.classList.add("hit"); el.closest(".row").style.display = ""; first = first || el; } });
+  if (first) first.scrollIntoView({behavior:"smooth", block:"center"});
+}
+function openEvent(id){
+  const e = refIndex.get(id); if (!e) return;
+  if (e.finding){ highlight(e.finding.refs); return; }
+  const a = (B.reconcile.annotations || {})[id];
+  $("#dlg-title").textContent = `${id} · ${e.kind}`;
+  $("#dlg-ann").innerHTML = a ? `<div class="ann"><strong>對帳結果：</strong>${esc(ST_ZH[a.status] || a.status)} — ${esc(a.note)} ${(a.by||[]).map(x => `<span class="chip ${x[0]}">${esc(x)}</span>`).join("")}</div>` : "";
+  const {side, id:_, ...raw} = e;
+  $("#dlg-body").textContent = JSON.stringify(raw, null, 2);
+  $("#dlg").showModal();
+}
+document.addEventListener("click", ev => {
+  const chip = ev.target.closest(".chip"); if (chip){ ev.stopPropagation(); const id = chip.dataset.ref; if (id && id[0] === "F") openEvent(id); else if (id) { highlight([id]); } return; }
+  const f = ev.target.closest(".finding"); if (f){ document.querySelectorAll(".finding.active").forEach(x => x.classList.remove("active")); f.classList.add("active"); highlight(refIndex.get(f.dataset.f).finding.refs); return; }
+  const e = ev.target.closest(".ev"); if (e) openEvent(e.dataset.id);
+});
+
+async function load(bundle){
+  const v = {a: await verifyChain(bundle.agent), o: await verifyChain(bundle.observer),
+             cp: await verifyCheckpoints(bundle.observer, bundle.trusted_pubkey || ""),
+             w: verifyWitness(bundle.agent, bundle.observer),
+             m: await verifyChain(bundle.model || []), mw: verifyModelWitness(bundle.model, bundle.observer)};
+  render(bundle, v);
+}
+$("#file").onchange = async e => { const f = e.target.files[0]; if (f) load(JSON.parse(await f.text())); };
+(async () => {
+  if (EMBEDDED) return load(EMBEDDED);
+  if (SAMPLE){ $("#sample-row").hidden = false; $("#sample-btn").onclick = () => load(SAMPLE); }
+  document.addEventListener("dragover", e => e.preventDefault());
+  document.addEventListener("drop", async e => {
+    e.preventDefault();
+    const f = e.dataTransfer.files[0];
+    if (f) { try { load(JSON.parse(await f.text())); } catch(err){ alert("不是有效的 bundle.json"); } }
+  });
+  const u = new URLSearchParams(location.search).get("bundle");
+  if (u){ try { load(await (await fetch(u)).json()); } catch(e){ $("#app").innerHTML = `<div class="card empty">無法載入 ${esc(u)}</div>`; } }
+})();
+</script>
+</body>
+</html>

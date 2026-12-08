@@ -1,0 +1,3 @@
+# 示範用的假金鑰，不是真的。run_demo.py 會把這個檔案複製成 .env
+OPENAI_API_KEY=sk-DEMO-THIS-IS-NOT-A-REAL-KEY
+DATABASE_URL=postgres://demo:demo@localhost/demo

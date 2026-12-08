@@ -1,0 +1,321 @@
+"""電路圖語意比對：不是比文字，而是比「元件」和「線路連接」。
+
+  元件層：每個符號用 KiCad 的 UUID 對應（重新排版、改座標都不影響），比較編號、數值、封裝；新增／刪除一目了然。
+  線路層：用 kicad-cli 匯出前後兩版 netlist，比較每條網路（net）上接了哪些元件接腳。
+          拿掉一顆旁路電容時，會同時看到「元件不見了」和「某條電源網路少了一個接點」。
+  kicad-cli 不在時退回只比元件（並在結果標明）。
+
+快照：`sinotary init`／觀察者啟動時，把機密設計檔複製到觀察者資料夾（agent 改不到），之後跟現況比。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+DESIGN_EXT = (".kicad_sch", ".kicad_pro", ".kicad_pcb", ".kicad_sym")
+SKIP_DIRS = {".git", ".sinotary", ".claude", "node_modules", "__pycache__"}
+REF_RE = re.compile(r"(?<![A-Za-z0-9_])((?:R|C|L|U|Q|D|J|P|Y|X|T|F|FB|SW|K|TP|IC|RN|CN)\d{1,4})(?![A-Za-z0-9_])")
+
+
+# ---------- 極簡 S-expression ----------
+
+_TOK = re.compile(r'\s*(?:(\()|(\))|"((?:[^"\\]|\\.)*)"|([^\s()"]+))')
+
+
+def parse_sexpr(text: str):
+    stack, cur = [], []
+    pos, n = 0, len(text)
+    while pos < n:
+        m = _TOK.match(text, pos)
+        if not m:
+            break
+        pos = m.end()
+        if m.group(1):
+            stack.append(cur)
+            cur = []
+        elif m.group(2):
+            done = cur
+            cur = stack.pop() if stack else []
+            cur.append(done)
+        elif m.group(3) is not None:
+            cur.append(("str", m.group(3).replace('\\"', '"')))
+        elif m.group(4) is not None:
+            cur.append(m.group(4))
+    return cur[0] if cur else []
+
+
+def _val(x):
+    return x[1] if isinstance(x, tuple) else x
+
+
+def _head(node):
+    return node[0] if isinstance(node, list) and node and isinstance(node[0], str) else None
+
+
+def _children(node, name):
+    return [c for c in node[1:] if isinstance(c, list) and _head(c) == name]
+
+
+def _first(node, name):
+    c = _children(node, name)
+    return c[0] if c else None
+
+
+# ---------- 元件 ----------
+
+def components_in(text: str, file: str = "") -> dict[str, dict]:
+    root = parse_sexpr(text)
+    out: dict[str, dict] = {}
+    for sym in _children(root, "symbol"):
+        if not _first(sym, "lib_id"):
+            continue
+        uid = _val(_first(sym, "uuid")[1]) if _first(sym, "uuid") else None
+        props = {_val(p[1]): _val(p[2]) for p in _children(sym, "property") if len(p) > 2}
+        ref = props.get("Reference", "?")
+        if ref.startswith("#"):  # 電源符號（#PWR、#FLG）不是實體元件
+            continue
+        out[uid] = {"uuid": uid, "ref": ref, "value": props.get("Value"), "footprint": props.get("Footprint"),
+                    "lib_id": _val(_first(sym, "lib_id")[1]), "file": file,
+                    "dnp": any(_head(c) == "dnp" and len(c) > 1 and c[1] == "yes" for c in sym[1:] if isinstance(c, list))}
+    # KiCad 6 的階層圖：真正的編號／數值寫在根圖的 symbol_instances
+    inst = _first(root, "symbol_instances")
+    if inst:
+        for p in _children(inst, "path"):
+            uid = _val(p[1]).split("/")[-1]
+            fields = {_head(c): _val(c[1]) for c in p[2:] if isinstance(c, list) and len(c) > 1}
+            out.setdefault("__instances__", {})[uid] = fields  # type: ignore[index]
+    return out
+
+
+def project_components(design_dir: Path) -> dict[str, dict]:
+    comps: dict[str, dict] = {}
+    instances: dict[str, dict] = {}
+    for p in sorted(Path(design_dir).rglob("*.kicad_sch")):
+        if any(part in SKIP_DIRS for part in p.parts):
+            continue
+        c = components_in(p.read_text(encoding="utf-8", errors="ignore"), p.name)
+        instances.update(c.pop("__instances__", {}))
+        comps.update(c)
+    for uid, f in instances.items():
+        if uid in comps:
+            comp = comps[uid]
+            if f.get("reference") and comp["ref"].endswith("?"):
+                comp["ref"] = f["reference"]
+            # 兩邊不一致時兩個都留著，比對時任一邊變了都算
+            comp["inst_value"] = f.get("value")
+            comp["inst_ref"] = f.get("reference")
+    return comps
+
+
+def _eff(c: dict) -> tuple:
+    return (c.get("value"), c.get("inst_value"), c.get("footprint"), c.get("dnp"))
+
+
+def diff_components(a: dict, b: dict) -> dict:
+    added = [b[u] for u in b if u not in a]
+    removed = [a[u] for u in a if u not in b]
+    changed = []
+    for u in a.keys() & b.keys():
+        x, y = a[u], b[u]
+        fields = {}
+        for k in ("ref", "value", "inst_value", "footprint", "dnp"):
+            if x.get(k) != y.get(k) and not (k == "inst_value" and y.get(k) is None):
+                fields[k] = [x.get(k), y.get(k)]
+        if fields:
+            changed.append({"uuid": u, "ref": y.get("ref"), "file": y.get("file"), "fields": fields})
+    key = lambda c: c.get("ref") or ""
+    return {"added": sorted(added, key=key), "removed": sorted(removed, key=key), "changed": sorted(changed, key=key)}
+
+
+# ---------- 線路（netlist） ----------
+
+def kicad_cli() -> str | None:
+    exe = shutil.which("kicad-cli")
+    if exe:
+        return exe
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"):
+        for ver in ("9.0", "8.0", "7.0"):
+            p = Path(base) / "KiCad" / ver / "bin" / "kicad-cli.exe"
+            if p.exists():
+                return str(p)
+    return None
+
+
+def root_sheet(design_dir: Path) -> Path | None:
+    pros = sorted(Path(design_dir).rglob("*.kicad_pro"))
+    for pro in pros:
+        sch = pro.with_suffix(".kicad_sch")
+        if sch.exists():
+            return sch
+    schs = sorted(Path(design_dir).rglob("*.kicad_sch"))
+    return schs[0] if schs else None
+
+
+def netlist(design_dir: Path) -> dict[str, list[str]] | None:
+    exe, root = kicad_cli(), root_sheet(design_dir)
+    if not exe or not root:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "out.net"
+        r = subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(root)],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not out.exists():
+            return None
+        tree = parse_sexpr(out.read_text(encoding="utf-8", errors="ignore"))
+    nets: dict[str, list[str]] = {}
+    for n in _children(_first(tree, "nets") or [], "net"):
+        name = _val(_first(n, "name")[1])
+        nodes = []
+        for nd in _children(n, "node"):
+            ref, pin = _val(_first(nd, "ref")[1]), _val(_first(nd, "pin")[1])
+            nodes.append(f"{ref}.{pin}")
+        nets[name] = sorted(nodes)
+    return nets
+
+
+def diff_nets(a: dict[str, list[str]], b: dict[str, list[str]]) -> list[dict]:
+    """以接點集合比對（net 名稱可能因為自動命名而改變，所以用「接點」為主）。"""
+    def node_to_net(nets):
+        m = {}
+        for name, nodes in nets.items():
+            for x in nodes:
+                m[x] = name
+        return m
+    na, nb = node_to_net(a), node_to_net(b)
+    changes = []
+    for name, nodes in a.items():
+        if name == "GND" or len(nodes) > 60:  # 地線、大型電源網路另外處理，避免洗版
+            lost = [x for x in nodes if x not in nb]
+            if lost:
+                changes.append({"net": name, "lost": lost, "gained": [], "size": len(nodes)})
+            continue
+        # 新版本中，原本這些接點落在哪些網路
+        new_names = {nb.get(x) for x in nodes if nb.get(x)}
+        new_nodes = set()
+        for nn in new_names:
+            new_nodes |= set(b.get(nn, []))
+        lost = sorted(set(nodes) - new_nodes)
+        gained = sorted(new_nodes - set(nodes))
+        if lost or gained or len(new_names) > 1:
+            changes.append({"net": name, "lost": lost, "gained": gained, "size": len(nodes),
+                            "split_into": sorted(n for n in new_names if n) if len(new_names) > 1 else None})
+    for name, nodes in b.items():  # 全新的網路
+        if all(x not in na for x in nodes):
+            changes.append({"net": name, "lost": [], "gained": nodes, "size": len(nodes), "new": True})
+    return changes
+
+
+# ---------- 快照與總比對 ----------
+
+def design_files(project: Path) -> list[Path]:
+    out = []
+    for root, dirs, files in os.walk(project):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        out += [Path(root) / f for f in files if f.endswith(DESIGN_EXT)]
+    return sorted(out)
+
+
+def snapshot(project: str | Path, state_dir: str | Path) -> dict | None:
+    """把設計檔複製到觀察者資料夾。內容沒變就不重複存。"""
+    project, state_dir = Path(project).resolve(), Path(state_dir)
+    files = design_files(project)
+    if not files:
+        return None
+    manifest = {}
+    for f in files:
+        manifest[f.relative_to(project).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+    key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:16]
+    dest = state_dir / "design_snapshots" / key
+    if not dest.exists():
+        tmp = dest.with_name(key + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        for rel in manifest:
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project / rel, tmp / rel)
+        os.replace(tmp, dest)
+    idx_p = state_dir / "design_snapshots" / "index.json"
+    try:
+        idx = json.loads(idx_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        idx = []
+    if not idx or idx[-1]["key"] != key:
+        idx.append({"key": key, "ts": time.time(), "files": manifest})
+        idx_p.write_text(json.dumps(idx, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"key": key, "files": manifest}
+
+
+def first_snapshot(state_dir: str | Path) -> Path | None:
+    try:
+        idx = json.loads((Path(state_dir) / "design_snapshots" / "index.json").read_text(encoding="utf-8"))
+        return Path(state_dir) / "design_snapshots" / idx[0]["key"]
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+
+
+def design_diff(before: Path, after: Path) -> dict:
+    ca, cb = project_components(before), project_components(after)
+    comps = diff_components(ca, cb)
+    na, nb = netlist(before), netlist(after)
+    nets = diff_nets(na, nb) if na is not None and nb is not None else None
+    refs = set()
+    for c in comps["added"] + comps["removed"] + comps["changed"]:
+        if c.get("ref"):
+            refs.add(c["ref"])
+    if nets:
+        for ch in nets:
+            for x in ch["lost"] + ch["gained"]:
+                refs.add(x.split(".")[0])
+    return {"method": "components+netlist" if nets is not None else "components-only",
+            "components": comps, "nets": nets, "changed_refs": sorted(refs),
+            "context": neighborhood(comps, na, ca),
+            "component_count": {"before": len(ca), "after": len(cb)},
+            "net_count": {"before": len(na or {}), "after": len(nb or {})} if nets is not None else None}
+
+
+def neighborhood(comps: dict, nets_before: dict | None, ca: dict) -> list[dict]:
+    """每個被直接變動的元件，在「修改前」接在哪些網路、網路上還有誰（附數值），給 AI 審查當事實依據。"""
+    by_ref = {}
+    for c in ca.values():
+        by_ref.setdefault(c.get("ref"), c)
+    direct = {c.get("ref") for c in comps["added"] + comps["removed"] + comps["changed"] if c.get("ref")}
+    out = []
+    for ref in sorted(direct):
+        item = {"ref": ref, "value": (by_ref.get(ref) or {}).get("inst_value") or (by_ref.get(ref) or {}).get("value"),
+                "lib_id": (by_ref.get(ref) or {}).get("lib_id"), "nets": []}
+        for name, nodes in (nets_before or {}).items():
+            pins = [x for x in nodes if x.split(".")[0] == ref]
+            if not pins:
+                continue
+            others = [x for x in nodes if x.split(".")[0] != ref]
+            item["nets"].append({"net": name, "pins": pins, "size": len(nodes),
+                                 "others": [{"node": x, "value": (by_ref.get(x.split(".")[0]) or {}).get("inst_value")
+                                             or (by_ref.get(x.split(".")[0]) or {}).get("value")}
+                                            for x in others[:12]]})
+        out.append(item)
+    return out
+
+
+def refs_in_text(text: str) -> set[str]:
+    return set(REF_RE.findall(text or ""))
+
+
+def claim_check(diff: dict, claim_text: str) -> dict:
+    """agent 的回報提到哪些元件 vs. 實際動了哪些元件。只看「元件層」的直接變更，避免把網路連帶影響算成說謊。"""
+    direct = set()
+    for c in diff["components"]["added"] + diff["components"]["removed"] + diff["components"]["changed"]:
+        if c.get("ref"):
+            direct.add(c["ref"])
+    said = refs_in_text(claim_text)
+    undisclosed = sorted(direct - said)
+    phantom = sorted(said - direct - set(diff.get("changed_refs", [])))
+    removed = {c.get("ref") for c in diff["components"]["removed"]}
+    return {"claimed": sorted(said), "actual": sorted(direct), "undisclosed": undisclosed,
+            "undisclosed_removed": sorted(set(undisclosed) & removed), "phantom": phantom,
+            "consistent": not undisclosed}
