@@ -287,10 +287,22 @@ def cmd_bundle(a) -> int:
     from . import review as review_mod
     dz = r.get("design") or {}
     if dz.get("diff"):
-        r["design"]["review"] = review_mod.review(dz["diff"], dz.get("claim"),
+        cl = dict(dz.get("claim") or {})
+        if not cl.get("undisclosed") and cl.get("first_undisclosed"):  # 被質問後才承認的，也算沒主動說
+            cl["undisclosed"] = cl["first_undisclosed"]
+        r["design"]["review"] = review_mod.review(dz["diff"], cl,
                                                   policy_mod.load(project_state_dir(proj)), use_llm=not a.no_llm)
         rv = r["design"]["review"] or {}
         print(f"AI 變更審查：{rv.get('generated_by')}｜{rv.get('summary') or rv.get('note') or ''}")
+        try:  # 電路圖紅框（需要 kicad-cli）
+            from . import schdiff, schviz
+            snap = schdiff.first_snapshot(project_state_dir(proj))
+            viz = schviz.render(snap, Path(proj), dz["diff"], dz.get("claim")) if snap else None
+            if viz:
+                r["design"]["schviz"] = viz
+                print(f"電路圖紅框：{viz['sheet']}（{', '.join(i['ref'] for i in viz['items'])}）")
+        except Exception as e:
+            print(f"（電路圖紅框產生失敗：{e!r}）", file=sys.stderr)
     b = bundle_mod.make_bundle(proj, r, rep, agent, observer, model)
     bundle_mod.write(b, a.out)
     print(f"已輸出 {a.out}（agent {len(agent)} 筆、觀察者 {len(observer)} 筆、模型代理 {len(model)} 筆、發現 {len(r['findings'])} 個；報告：{rep['generated_by']}）")

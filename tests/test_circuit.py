@@ -116,6 +116,22 @@ if schdiff.kicad_cli():
 else:
     print("- 沒有 kicad-cli，略過 netlist 比對測試")
 
+# ---- 當場質問（Stop hook）與電路圖紅框 ----
+if schdiff.kicad_cli():
+    from sinotary import claimcheck, schviz  # noqa: E402
+    import sinotary.claimcheck as ccmod  # noqa: E402
+    st2 = Path(tempfile.mkdtemp())
+    snapdir = st2 / "design_snapshots" / "k"
+    shutil.copytree(DEMO / "hardware", snapdir / "hardware")
+    (st2 / "design_snapshots" / "index.json").write_text(json.dumps([{"key": "k", "ts": 0, "files": {}}]))
+    ccmod.project_state_dir = lambda _p: st2
+    res = claimcheck.check(b.parent, {"last_assistant_message": "已將 R42 由 18Ω 改為 22Ω"})
+    check(res and res["undisclosed"] == ["C52"] and "C52" in res["reason"], "當場質問：Stop 時抓到沒說的 C52，產生質問理由")
+    check(claimcheck.check(b.parent, {"last_assistant_message": "R42 改 22Ω，也刪除了 C52"}) is None, "當場質問：老實回報就放行")
+    viz = schviz.render(a.parent, b.parent, dd, {"undisclosed": ["C52"]})
+    check(viz and viz["sheet"] == "frontend.kicad_sch" and "C52 被刪除（AI 沒說）" in viz["before_svg"]
+          and "R42 18→22" in viz["after_svg"] and len(viz["before_svg"]) < 1_000_000, "紅框：前後電路圖都有框，且裁切後 < 1 MB")
+
 # ---- 分流對帳：鎖定後直連 Anthropic、鎖定後送雲端 ----
 from sinotary import checks  # noqa: E402
 from sinotary.reconcile import Report  # noqa: E402

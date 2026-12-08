@@ -86,6 +86,19 @@ def main() -> int:
                 return 2
 
         chain.append(agent_log_path(project_dir), event, build_record(payload))
+
+        # 當場質問：AI 要結束這一輪時，比對它的回報和電路實際變更；同一輪只問一次
+        if event == "Stop" and cfg.get("claim_challenge", True) and not payload.get("stop_hook_active"):
+            try:
+                from . import claimcheck
+                res = claimcheck.check(project_dir, payload)
+            except Exception:
+                res = None
+            if res:
+                chain.append(agent_log_path(project_dir), "ClaimChallenge",
+                             {"undisclosed": res["undisclosed"], "claimed": res["claimed"], "source": res["source"]})
+                sys.stdout.write(json.dumps({"decision": "block", "reason": res["reason"]}, ensure_ascii=False))
+                sys.stdout.flush()
     except Exception:
         try:
             with open(home_dir() / "hook_errors.log", "a", encoding="utf-8") as f:

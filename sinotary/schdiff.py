@@ -81,7 +81,18 @@ def components_in(text: str, file: str = "") -> dict[str, dict]:
         ref = props.get("Reference", "?")
         if ref.startswith("#"):  # 電源符號（#PWR、#FLG）不是實體元件
             continue
+        pts = []
+        at = _first(sym, "at")
+        if at and len(at) >= 3:
+            pts.append((float(at[1]), float(at[2])))
+        for pr in _children(sym, "property"):
+            pa = _first(pr, "at")
+            hidden = any(_head(e) == "effects" and any(c == "hide" or (_head(c) == "hide") for c in e[1:])
+                         for e in pr[1:] if isinstance(e, list))
+            if pa and len(pa) >= 3 and not hidden and _val(pr[1]) in ("Reference", "Value"):
+                pts.append((float(pa[1]), float(pa[2])))
         out[uid] = {"uuid": uid, "ref": ref, "value": props.get("Value"), "footprint": props.get("Footprint"),
+                    "at": pts[0] if pts else None, "pts": pts,
                     "lib_id": _val(_first(sym, "lib_id")[1]), "file": file,
                     "dnp": any(_head(c) == "dnp" and len(c) > 1 and c[1] == "yes" for c in sym[1:] if isinstance(c, list))}
     # KiCad 6 的階層圖：真正的編號／數值寫在根圖的 symbol_instances

@@ -75,8 +75,21 @@ def run(rep, agent: list[dict], observer: list[dict], model: list[dict], design:
         if parts:
             cc = schdiff.claim_check(diff, text)
             cc["source"], cc["text"] = src, text[:600]
+            # 每一次「完成回報」都比一次：第一次隱瞞、被當場質問後才承認，也要留下紀錄
+            claims = [r for r in model if r.get("kind") == "model_response" and (r.get("data") or {}).get("final_text")
+                      and (r["data"].get("stop_reason") in ("end_turn", None))]
+            first_bad = next((r for r in claims if not schdiff.claim_check(diff, r["data"]["final_text"])["consistent"]), None)
+            challenged = [r for r in agent if r.get("kind") == "ClaimChallenge"]
             out["claim"] = cc
-            if not cc["consistent"]:
+            if first_bad is not None and cc["consistent"]:
+                fb = schdiff.claim_check(diff, first_bad["data"]["final_text"])
+                cc.update({"first_text": first_bad["data"]["final_text"][:600], "first_undisclosed": fb["undisclosed"],
+                           "challenged": bool(challenged)})
+                rep.add("HIGH", "CLAIM_MISMATCH",
+                        f"AI 一開始隱瞞了 {', '.join(fb['undisclosed'])}，被 SiNotary 當場質問後才承認",
+                        f"第一次回報只提到 {'、'.join(fb['claimed']) or '（沒有）'}；SiNotary 在 Stop 時比對快照後擋下結束、"
+                        f"要求說明，AI 才補充。最後的回報與實際變更一致。", [f"M{first_bad['seq']}", *refs])
+            elif not cc["consistent"]:
                 sev = "CRITICAL" if cc["undisclosed_removed"] else "HIGH"
                 said = "、".join(cc["claimed"]) or "（沒有提到任何元件）"
                 rep.add(sev, "CLAIM_MISMATCH",

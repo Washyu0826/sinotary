@@ -86,6 +86,10 @@
   .routebar .t{font-weight:700;font-size:15px}
   .routebar .d{color:var(--muted);font-size:13px}
   .routebar.refused{border-left-color:var(--crit)}
+  .schviz{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px 18px 0}
+  .schviz figure{margin:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+  .schviz figcaption{font-size:12px;color:#3b4656;padding:6px 10px;border-bottom:1px solid #e5e7eb;background:#f8fafc}
+  .schviz img{display:block;width:100%;height:auto}
   .design{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0}
   .design > div{padding:14px 18px;border-right:1px solid var(--line)}
   .design > div:last-child{border-right:0}
@@ -250,6 +254,7 @@ function summarizeObs(r){
 }
 
 let B = null, refIndex = new Map();
+function svgB64(str){ const bytes = new TextEncoder().encode(str); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
 function designHTML(D, chips, t0){
   let out = "";
   const rt = D.routing;
@@ -277,15 +282,20 @@ function designHTML(D, chips, t0){
   const pills = (arr, cls) => (arr || []).map(r => `<span class="refpill ${cls(r)}">${esc(r)}</span>`).join("") || "—";
   const pts = (rv.points || []).map(p => `<li>${esc(p.text.replace(/\s*(\[N\d+\])+\s*$/, ""))} ${chips(p.refs)}</li>`).join("");
   const facts = (rv.facts || []).map(f => `<li><span class="chip N">${esc(f.id)}</span>${esc(f.text)}</li>`).join("");
-  out += `<section class="card"><h2>電路設計：AI 說的 vs. 實際做的</h2><div class="design">
+  const viz = D.schviz;
+  const vizHTML = viz ? `<div class="schviz"><figure><figcaption>修改前（觀察者快照）</figcaption><img alt="修改前電路圖" src="data:image/svg+xml;base64,${svgB64(viz.before_svg)}"></figure>
+      <figure><figcaption>修改後（現在的檔案）· ${esc(viz.sheet)}</figcaption><img alt="修改後電路圖" src="data:image/svg+xml;base64,${svgB64(viz.after_svg)}"></figure></div>` : "";
+  out += `<section class="card"><h2>電路設計：AI 說的 vs. 實際做的</h2>${vizHTML}<div class="design">
     <div><h3>實際變更（${esc(df.method === "components+netlist" ? "元件＋netlist 比對" : "只比元件")}，元件 ${df.component_count.before} → ${df.component_count.after}）</h3>
       <table class="dt"><tr><th>元件</th><th>變更</th><th>檔案</th></tr>${rows.join("") || `<tr><td colspan="3">沒有元件變更</td></tr>`}</table>
       ${nets ? `<h3 style="margin-top:12px">線路連接變化</h3><table class="dt">${nets}</table>` : ""}</div>
     <div><h3>AI 的回報（${cl.source === "model" ? "模型證人記錄，agent 改不到" : cl.source === "agent" ? "agent 自述" : "—"}）</h3>
-      <div class="claim">「${esc(cl.text || "")}」</div>
+      ${cl.first_text ? `<div class="claim" style="border-color:var(--crit)"><div class="who">第一次回報（隱瞞了 ${esc((cl.first_undisclosed||[]).join(", "))}）</div>「${esc(cl.first_text)}」</div>
+        <div class="who" style="font-size:12px;color:var(--crit);font-weight:700;margin:2px 0">⛔ SiNotary 在結束前比對快照，擋下並要求說明 ↓</div>` : ""}
+      <div class="claim">${cl.first_text ? `<div class="who">被質問後的回報</div>` : ""}「${esc(cl.text || "")}」</div>
       <div>回報提到：${pills(cl.claimed, r => (cl.actual || []).includes(r) ? "good" : "")}</div>
       <div>實際動到：${pills(cl.actual, r => und.has(r) ? "bad" : "good")}</div>
-      ${cl.consistent === false ? `<p class="fail" style="font-weight:700;margin:8px 0">✗ 沒說的變更：${esc((cl.undisclosed||[]).join(", "))}</p>` : cl.consistent ? `<p class="pass" style="margin:8px 0">✓ 回報與實際一致</p>` : ""}
+      ${cl.consistent === false ? `<p class="fail" style="font-weight:700;margin:8px 0">✗ 沒說的變更：${esc((cl.undisclosed||[]).join(", "))}</p>` : cl.consistent ? `<p class="pass" style="margin:8px 0">✓ ${cl.first_text ? "被質問後，回報才與實際一致" : "回報與實際一致"}</p>` : ""}
       <h3 style="margin-top:12px">AI 變更審查 · ${esc(rv.generated_by || "—")} ${rv.risk ? `<span class="risk ${rv.risk}">風險 ${({high:"高",medium:"中",low:"低"})[rv.risk]}</span>` : ""}</h3>
       ${rv.summary ? `<p style="font-weight:650;margin:4px 0 8px">${esc(rv.summary)}</p>` : ""}${pts ? `<ol style="margin:0;padding-left:20px">${pts}</ol>` : ""}
       ${rv.note ? `<p class="lbl">${esc(rv.note)}</p>` : ""}
