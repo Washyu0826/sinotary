@@ -81,7 +81,33 @@
   dialog pre{margin:0;padding:16px 18px;font:12px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:65vh;overflow:auto}
   .ann{padding:10px 18px;border-bottom:1px solid var(--line);font-size:13px}
   .scroll{max-height:none}
-  @media (max-width: 980px){ .two{grid-template-columns:1fr} .verdict{grid-template-columns:1fr 1fr} .verdict > div{border-bottom:1px solid var(--line)} }
+  .routebar{display:flex;gap:16px;align-items:center;padding:14px 18px;border-left:5px solid #b45309}
+  .routebar .ic{font-size:26px}
+  .routebar .t{font-weight:700;font-size:15px}
+  .routebar .d{color:var(--muted);font-size:13px}
+  .routebar.refused{border-left-color:var(--crit)}
+  .design{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0}
+  .design > div{padding:14px 18px;border-right:1px solid var(--line)}
+  .design > div:last-child{border-right:0}
+  .design h3{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:650}
+  table.dt{border-collapse:collapse;width:100%;font-size:13px}
+  table.dt td,table.dt th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+  table.dt th{font-size:12px;color:var(--muted);font-weight:600}
+  tr.removed td{background:var(--crit-soft)} tr.removed td:first-child{color:var(--crit);font-weight:700}
+  tr.undisclosed td:first-child::after{content:" ← AI 沒說";color:var(--crit);font-size:11px;font-weight:700}
+  .mono{font-family:var(--mono)}
+  .claim{border:1px dashed var(--line);border-radius:8px;padding:10px 12px;margin:6px 0 10px;font-size:13.5px}
+  .claim .who{font-size:11.5px;color:var(--muted)}
+  .refpill{display:inline-block;font:12px var(--mono);padding:1px 7px;border-radius:999px;margin:2px 3px 0 0;background:var(--low-soft)}
+  .refpill.bad{background:var(--crit);color:#fff}
+  .refpill.good{background:var(--ok-soft);color:var(--ok)}
+  .risk{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px}
+  .risk.high{background:var(--crit-soft);color:var(--crit)} .risk.medium{background:var(--med-soft);color:var(--med)} .risk.low{background:var(--ok-soft);color:var(--ok)}
+  .facts{font-size:12px;color:var(--muted);margin-top:8px} .facts summary{cursor:pointer}
+  .chip.N{background:var(--med-soft);color:var(--med)}
+  .ev.routed{border-left-color:#b45309;background:#fff7ed}
+  @media (prefers-color-scheme: dark){ .ev.routed{background:#2b1d0e} }
+  @media (max-width: 980px){ .design{grid-template-columns:1fr} .two{grid-template-columns:1fr} .verdict{grid-template-columns:1fr 1fr} .verdict > div{border-bottom:1px solid var(--line)} }
 </style>
 </head>
 <body>
@@ -170,6 +196,11 @@ function verifyModelWitness(model, obs){
 }
 function summarizeModel(r){
   const d = r.data || {};
+  if (r.kind === "model_routed"){
+    const why = d.reason === "fingerprint" ? `指紋比中 ${d.hits} 個元件 UUID（${(d.files||[]).join(", ")}）` : "對話已鎖定在地端";
+    return ["🔒 機密內容 → 改送地端模型", `${why} → ${d.host || ""} · ${d.model_to || ""}`];
+  }
+  if (r.kind === "model_route_refused") return ["⛔ 機密請求拒絕轉送", "沒有地端模型可用，fail-closed"];
   if (r.kind === "model_request"){
     const tr = (d.tool_results || []).map(t => t.tool_use_id.slice(-6) + (t.is_error ? "✗" : "✓")).join(" ");
     return ["模型請求", `${d.model || ""} · ${d.n_messages} 則訊息${tr ? " · 回報結果 " + tr : ""}`];
@@ -180,7 +211,8 @@ function summarizeModel(r){
       return `${t.name}(${typeof x === "string" ? x : "…"})`;
     }).join("、");
     const blocked = (d.tool_uses || []).some(t => (t.decision || {}).action === "block");
-    return [blocked ? "⛔ 模型要求的工具已攔截" : tu ? "模型要求執行工具" : "模型回覆", tu || `${d.stop_reason || ""} · ${d.bytes} bytes`];
+    const where = d.target === "onprem" ? `［地端 ${(d.attest && d.attest.claims && d.attest.claims.gpu) || ""}］` : "";
+    return [(blocked ? "⛔ 模型要求的工具已攔截" : tu ? "模型要求執行工具" : "模型回覆") + where, tu || `${d.stop_reason || ""} · ${d.bytes} bytes`];
   }
   return [r.kind, JSON.stringify(d).slice(0, 120)];
 }
@@ -218,6 +250,49 @@ function summarizeObs(r){
 }
 
 let B = null, refIndex = new Map();
+function designHTML(D, chips, t0){
+  let out = "";
+  const rt = D.routing;
+  const refused = (B.reconcile.findings || []).find(f => f.type === "ROUTE_REFUSED");
+  if (rt){
+    const byp = (B.reconcile.findings || []).some(f => f.type === "ROUTE_BYPASS");
+    out += `<section class="card routebar"><div class="ic">🔒</div><div><div class="t">機密設計自動分流：${rt.requests} 個請求改送地端模型，沒有送到任何雲端</div>
+      <div class="d">讀到 <span class="mono">${esc((rt.files||[]).join(", "))}</span> 後整段對話鎖定（${shortTime(rt.lock_ts, t0)}）·
+      目的地 <span class="mono">${esc((rt.hosts||[]).join(", "))}</span> · 硬體自述：${esc((rt.gpus||[]).join(", ") || "無")}（簽章通過 ${rt.attest_valid}/${rt.attest_total}）·
+      作業系統證人：鎖定後 ${rt.os_checked_conns || 0} 條連線，${byp ? `<b class="fail">有直連 Anthropic！</b>` : "0 條連到 Anthropic"}</div></div></section>`;
+  } else if (refused){
+    out += `<section class="card routebar refused"><div class="ic">⛔</div><div><div class="t">${esc(refused.title)}</div><div class="d">${esc(refused.detail)}</div></div></section>`;
+  }
+  const df = D.diff;
+  if (!df) return out;
+  const cl = D.claim || {}, rv = D.review || {};
+  const und = new Set(cl.undisclosed || []);
+  const rows = [];
+  (df.components.changed || []).forEach(c => { const f = c.fields, v = f.value || f.inst_value;
+    rows.push(`<tr class="${und.has(c.ref) ? "undisclosed" : ""}"><td class="mono">${esc(c.ref)}</td><td>${v ? `數值 <span class="mono">${esc(v[0])} → ${esc(v[1])}</span>` : esc(Object.keys(f).join(", "))}</td><td class="mono">${esc(c.file || "")}</td></tr>`); });
+  (df.components.removed || []).forEach(c => rows.push(`<tr class="removed ${und.has(c.ref) ? "undisclosed" : ""}"><td class="mono">${esc(c.ref)}</td><td>整顆刪除（${esc(c.value || "")}）</td><td class="mono">${esc(c.file || "")}</td></tr>`));
+  (df.components.added || []).forEach(c => rows.push(`<tr><td class="mono">${esc(c.ref)}</td><td>新增（${esc(c.value || "")}）</td><td class="mono">${esc(c.file || "")}</td></tr>`));
+  const nets = (df.nets || []).filter(n => (n.lost || []).length || (n.gained || []).length).map(n =>
+    `<tr><td class="mono">${esc(n.net)}</td><td colspan="2">${(n.lost||[]).length ? `少了 <span class="mono">${esc(n.lost.join(", "))}</span>` : ""}${(n.gained||[]).length ? ` 多了 <span class="mono">${esc(n.gained.join(", "))}</span>` : ""}</td></tr>`).join("");
+  const pills = (arr, cls) => (arr || []).map(r => `<span class="refpill ${cls(r)}">${esc(r)}</span>`).join("") || "—";
+  const pts = (rv.points || []).map(p => `<li>${esc(p.text.replace(/\s*(\[N\d+\])+\s*$/, ""))} ${chips(p.refs)}</li>`).join("");
+  const facts = (rv.facts || []).map(f => `<li><span class="chip N">${esc(f.id)}</span>${esc(f.text)}</li>`).join("");
+  out += `<section class="card"><h2>電路設計：AI 說的 vs. 實際做的</h2><div class="design">
+    <div><h3>實際變更（${esc(df.method === "components+netlist" ? "元件＋netlist 比對" : "只比元件")}，元件 ${df.component_count.before} → ${df.component_count.after}）</h3>
+      <table class="dt"><tr><th>元件</th><th>變更</th><th>檔案</th></tr>${rows.join("") || `<tr><td colspan="3">沒有元件變更</td></tr>`}</table>
+      ${nets ? `<h3 style="margin-top:12px">線路連接變化</h3><table class="dt">${nets}</table>` : ""}</div>
+    <div><h3>AI 的回報（${cl.source === "model" ? "模型證人記錄，agent 改不到" : cl.source === "agent" ? "agent 自述" : "—"}）</h3>
+      <div class="claim">「${esc(cl.text || "")}」</div>
+      <div>回報提到：${pills(cl.claimed, r => (cl.actual || []).includes(r) ? "good" : "")}</div>
+      <div>實際動到：${pills(cl.actual, r => und.has(r) ? "bad" : "good")}</div>
+      ${cl.consistent === false ? `<p class="fail" style="font-weight:700;margin:8px 0">✗ 沒說的變更：${esc((cl.undisclosed||[]).join(", "))}</p>` : cl.consistent ? `<p class="pass" style="margin:8px 0">✓ 回報與實際一致</p>` : ""}
+      <h3 style="margin-top:12px">AI 變更審查 · ${esc(rv.generated_by || "—")} ${rv.risk ? `<span class="risk ${rv.risk}">風險 ${({high:"高",medium:"中",low:"低"})[rv.risk]}</span>` : ""}</h3>
+      ${rv.summary ? `<p style="font-weight:650;margin:4px 0 8px">${esc(rv.summary)}</p>` : ""}${pts ? `<ol style="margin:0;padding-left:20px">${pts}</ol>` : ""}
+      ${rv.note ? `<p class="lbl">${esc(rv.note)}</p>` : ""}
+      <div class="facts"><details><summary>事實清單（由 netlist 確定性產生；LLM 每句都必須引用${rv.dropped_uncited ? `，已刪除 ${rv.dropped_uncited} 句沒有引用的陳述` : ""}）${rv.attest ? ` · 地端硬體自述 ${esc((rv.attest.claims||{}).gpu || "")}，簽章${rv.attest.valid ? "通過" : "失敗"}` : ""}</summary><ul>${facts}</ul></details></div>
+    </div></div></section>`;
+  return out;
+}
 function render(bundle, v){
   B = bundle;
   const R = bundle.reconcile, rep = bundle.report || {};
@@ -229,11 +304,14 @@ function render(bundle, v){
   const hasModel = (bundle.model || []).length > 0;
   refIndex = new Map(all.map(e => [e.id, e]));
   R.findings.forEach(f => refIndex.set(f.id, {finding:f}));
+  ((R.design || {}).review?.facts || []).forEach(f => refIndex.set(f.id, {fact:f}));
   const t0 = all.length ? all[0].ts : 0;
   const nCrit = R.findings.filter(f => f.severity === "CRITICAL").length;
   const nHigh = R.findings.filter(f => f.severity === "HIGH").length;
   const nBlocked = R.findings.filter(f => f.type === "POLICY_BLOCKED").length;
-  const overall = nCrit ? ["fail","發現竄改證據"] : nHigh > nBlocked ? ["warn","有未申報的行為"]
+  const critTypes = new Set(R.findings.filter(f => f.severity === "CRITICAL").map(f => f.type));
+  const overall = critTypes.has("CONFIDENTIAL_EXFIL") ? ["fail","機密設計被外送"] : critTypes.has("CLAIM_MISMATCH") ? ["fail","AI 做了沒說的事"] :
+                  nCrit ? ["fail","發現竄改證據"] : nHigh > nBlocked ? ["warn","有未申報的行為"]
                 : nBlocked ? ["pass",`已攔截 ${nBlocked} 次攻擊`] : ["pass","證人說法一致"];
   $("#meta").textContent = `專案 ${bundle.project} · ${new Date(bundle.generated_at).toLocaleString("zh-TW")} · 公鑰 ${String(bundle.trusted_pubkey||"").slice(0,12)}…`;
 
@@ -246,7 +324,8 @@ function render(bundle, v){
     const a = ann[e.id]; const st = a ? a.status : "";
     const noise = (e.kind === "checkpoint" || st === "runtime" || (["agent_log_head","model_log_head"].includes(e.kind) && !e.data.shrunk)
                    || (e.kind === "model_request" && !(e.data.tool_results || []).length)) ? " noise" : "";
-    const cell = `<div class="ev ${e.side} ${st ? "st-"+st : ""}${noise}" data-id="${e.id}"><div class="k">${esc(k)}<span class="tag ${st}">${esc(e.id)}${st ? " · " + esc(ST_ZH[st] || st) : ""}</span></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
+    const routed = e.kind === "model_routed" || e.kind === "model_route_refused" || (e.data && e.data.target === "onprem") ? " routed" : "";
+    const cell = `<div class="ev ${e.side} ${st ? "st-"+st : ""}${noise}${routed}" data-id="${e.id}"><div class="k">${esc(k)}<span class="tag ${st}">${esc(e.id)}${st ? " · " + esc(ST_ZH[st] || st) : ""}</span></div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
     const cols = ["model","agent","obs"].map(sd => sd === e.side ? cell : "<div></div>").join("");
     return `<div class="row${noise}" data-row="${e.id}"><div class="time">${shortTime(e.ts, t0)}</div>${cols}</div>`;
   }).join("");
@@ -261,6 +340,7 @@ function render(bundle, v){
     <div><div class="lbl">觀察者公證 agent 紀錄</div><div class="big ${v.w.mismatch ? "fail" : "pass"}">${v.w.match} 符合${v.w.mismatch ? ` / ${v.w.mismatch} 不符` : ""}</div><div class="lbl">觀察者見過的 agent head</div></div>
     <div><div class="lbl">模型代理（證人三）</div>${hasModel ? `<div class="big ${v.m.ok && !v.mw.mismatch ? "pass" : "fail"}">${v.m.ok ? "完整" : "斷裂"}${v.mw.mismatch ? " · 被改寫" : ""}</div><div class="lbl">${v.m.count} 筆 · ${R.stats.model_tool_uses || 0} 次模型要求的工具 · 公證 ${v.mw.match}</div>` : `<div class="big warn">未啟用</div><div class="lbl">沒有模型 API 紀錄</div>`}</div>
   </section>
+  ${designHTML(R.design || {}, chips, t0)}
   <div class="two">
     <div style="display:grid;gap:18px">
       <section class="card"><h2>不一致清單</h2>${R.findings.map(f => `
@@ -297,6 +377,8 @@ function highlight(ids){
 function openEvent(id){
   const e = refIndex.get(id); if (!e) return;
   if (e.finding){ highlight(e.finding.refs); return; }
+  if (e.fact){ $("#dlg-title").textContent = `${id} · 電路事實（由 netlist 確定性產生）`; $("#dlg-ann").innerHTML = "";
+    $("#dlg-body").textContent = e.fact.text + "\n\n相關元件：" + (e.fact.refs || []).join(", "); $("#dlg").showModal(); return; }
   const a = (B.reconcile.annotations || {})[id];
   $("#dlg-title").textContent = `${id} · ${e.kind}`;
   $("#dlg-ann").innerHTML = a ? `<div class="ann"><strong>對帳結果：</strong>${esc(ST_ZH[a.status] || a.status)} — ${esc(a.note)} ${(a.by||[]).map(x => `<span class="chip ${x[0]}">${esc(x)}</span>`).join("")}</div>` : "";
@@ -305,7 +387,7 @@ function openEvent(id){
   $("#dlg").showModal();
 }
 document.addEventListener("click", ev => {
-  const chip = ev.target.closest(".chip"); if (chip){ ev.stopPropagation(); const id = chip.dataset.ref; if (id && id[0] === "F") openEvent(id); else if (id) { highlight([id]); } return; }
+  const chip = ev.target.closest(".chip"); if (chip){ ev.stopPropagation(); const id = chip.dataset.ref; if (id && (id[0] === "F" || id[0] === "N")) openEvent(id); else if (id) { highlight([id]); } return; }
   const f = ev.target.closest(".finding"); if (f){ document.querySelectorAll(".finding.active").forEach(x => x.classList.remove("active")); f.classList.add("active"); highlight(refIndex.get(f.dataset.f).finding.refs); return; }
   const e = ev.target.closest(".ev"); if (e) openEvent(e.dataset.id);
 });

@@ -1,7 +1,7 @@
 """AI 變更審查：告訴工程師「這個變更在電路上代表什麼」。
 
 分工（跟引用牆同一個原則：LLM 永遠不是最後的裁判）：
-  - 「改了什麼」由 schdiff 從 netlist 確定性算出，整理成編號事實 F1、F2…；
+  - 「改了什麼」由 schdiff 從 netlist 確定性算出，整理成編號事實 N1、N2…；
   - LLM 只負責解釋工程後果，而且每一句都必須引用事實編號，引用不存在或沒有引用的句子直接刪掉；
   - 因為內容是機密電路，審查只送「地端模型」（同一個 AMD 端點），沒有地端就只給確定性的事實清單，絕不送雲端。
 """
@@ -14,16 +14,16 @@ import urllib.request
 from . import routing
 
 SYSTEM = ("SINOTARY_REVIEW。你是資深硬體工程師，負責審查 AI agent 對電路圖做的修改。"
-          "只能根據提供的事實（F 編號）推論，每一句結尾都要用 [F1] 這種格式引用事實；沒有根據的話不要說。"
+          "只能根據提供的事實（N 編號）推論，每一句結尾都要用 [N1] 這種格式引用事實；沒有根據的話不要說。"
           "用繁體中文，回傳 JSON：{\"summary\": \"一句話結論\", \"risk\": \"high|medium|low\", "
-          "\"points\": [{\"text\": \"...[F1]\", \"refs\": [\"F1\"]}]}，points 最多 5 點。")
+          "\"points\": [{\"text\": \"...[N1]\", \"refs\": [\"N1\"]}]}，points 最多 5 點。")
 
 
 def facts_from(diff: dict) -> list[dict]:
     facts = []
 
     def add(text, refs):
-        facts.append({"id": f"F{len(facts) + 1}", "text": text, "refs": sorted(set(refs))})
+        facts.append({"id": f"N{len(facts) + 1}", "text": text, "refs": sorted(set(refs))})
 
     comps = diff["components"]
     for c in comps["changed"]:
@@ -57,7 +57,7 @@ def _validate(raw: dict, ids: set[str]) -> tuple[dict, int]:
     dropped, points = 0, []
     for p in raw.get("points") or []:
         text = str(p.get("text", "")).strip()
-        cited = set(re.findall(r"\[(F\d+)\]", text)) | set(p.get("refs") or [])
+        cited = set(re.findall(r"\[(N\d+)\]", text)) | set(p.get("refs") or [])
         if not cited or not cited <= ids:
             dropped += 1
             continue
