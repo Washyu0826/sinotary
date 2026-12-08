@@ -337,6 +337,25 @@ class ProxyHandler(BaseHTTPRequestHandler):
         req_id = "req_" + uuid.uuid4().hex[:16]
         log = state / "model.jsonl" if state else None
 
+        # 0) 其他帶內容的 API（例如 /v1/messages/count_tokens）也可能夾帶機密：碰到就不送雲端
+        if not is_messages and self.command == "POST" and body and state:
+            sc = routing.scan(body, routing.load_index(state))
+            if sc["confidential"] or routing.session_key(body) in routing.read_locks(state):
+                try:
+                    chain.append(log, "model_aux_withheld", {"req_id": req_id, "path": self.path, "hits": sc["hits"],
+                                                             "body_sha256": _sha(body)})
+                except Exception:
+                    pass
+                if self.path.split("?")[0].rstrip("/").endswith("/count_tokens"):
+                    est = json.dumps({"input_tokens": max(1, len(body) // 4)}).encode()  # 本機估算，不外送
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(est)))
+                    self.end_headers()
+                    self.wfile.write(est)
+                    return
+                return self._fail(403, "SiNotary：這個請求帶有機密設計內容，不轉送到雲端。")
+
         # 1) fail-closed：先記錄才轉送
         ctx, pol = None, None
         route, out_body, upstream, extra_headers, att_pub = None, body, srv.upstream, None, None

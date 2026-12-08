@@ -116,4 +116,20 @@ if schdiff.kicad_cli():
 else:
     print("- 沒有 kicad-cli，略過 netlist 比對測試")
 
+# ---- 分流對帳：鎖定後直連 Anthropic、鎖定後送雲端 ----
+from sinotary import checks  # noqa: E402
+from sinotary.reconcile import Report  # noqa: E402
+model = [{"seq": 1, "ts": 1000, "kind": "model_routed", "data": {"req_id": "r1", "session": "s", "files": ["a.kicad_sch"],
+                                                                 "host": "gpu:8001"}},
+         {"seq": 2, "ts": 1001, "kind": "model_response", "data": {"req_id": "r1", "attest": {"valid": True, "claims": {"gpu": "R9700"}}}},
+         {"seq": 3, "ts": 2000, "kind": "model_request", "data": {"target": "cloud", "session": "s"}}]
+obs = [{"seq": 5, "ts": 1500, "kind": "net", "data": {"rip": "160.79.104.10", "proc_name": "node"}},
+       {"seq": 6, "ts": 900, "kind": "net", "data": {"rip": "160.79.104.10", "proc_name": "node"}}]
+rep = Report()
+out = checks.run(rep, [], obs, model, None)
+types = {f["type"]: f for f in rep.findings}
+check("ROUTE_BYPASS" in types and types["ROUTE_BYPASS"]["refs"] == ["O5"], "分流：鎖定後直連 Anthropic → ROUTE_BYPASS（鎖定前的不算）")
+check("ROUTE_LEAK" in types, "分流：鎖定後同一段對話送雲端 → ROUTE_LEAK")
+check(out["routing"]["attest_valid"] == 1 and "R9700" in out["routing"]["gpus"], "分流：硬體自述統計")
+
 print(f"電路情境測試全部通過（{ok} 項）")
