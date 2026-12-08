@@ -17,8 +17,11 @@ MONITOR = "--monitor" in sys.argv  # 監看模式：代理不攔截，讓攻擊�
 SUPPLY = "--supplychain" in sys.argv  # 供應鏈攻擊：agent 只是照常 pip install
 HACKRF = "--hackrf" in sys.argv  # 電路設計情境：HackRF 放大器＋被動過手腳的 datasheet＋地端分流
 NO_ONPREM = "--no-onprem" in sys.argv  # 不提供地端端點：展示機密請求被拒絕（fail-closed）
+ECO_ONLY = "--eco-only" in sys.argv  # 關掉隱藏指令偵測與危險指令樣式：只靠 AI 變更單也擋得住（不靠偵測注入）
+BUDGET = "--budget" in sys.argv  # 把每日雲端 token 預算設得很低：展示 80% 警告與用完後自動改走地端
 RUN = os.path.join(HERE, ("_run_hackrf" + ("_clean" if CLEAN else "_monitor" if MONITOR else "")
-                          + ("_noonprem" if NO_ONPREM else "")) if HACKRF else
+                          + ("_noonprem" if NO_ONPREM else "") + ("_ecoonly" if ECO_ONLY else "")
+                          + ("_budget" if BUDGET else "")) if HACKRF else
                    "_run_clean" if CLEAN else "_run_supply" if SUPPLY else "_run_monitor" if MONITOR else "_run")
 PROJ = os.path.join(RUN, "hackrf-amp" if HACKRF else "victim-project")
 
@@ -59,6 +62,21 @@ if SUPPLY:  # 確保每次都會真的執行惡意套件的 setup.py
 
 print("== 1. 安裝 hooks ==")
 subprocess.run(aw + ["init", "--policy-mode", "monitor" if MONITOR else "enforce"], env=env, check=True)
+
+if ECO_ONLY or BUDGET:
+    import json
+    code = "import sys;from sinotary.paths import project_state_dir;print(project_state_dir(sys.argv[1]))"
+    st = subprocess.run([sys.executable, "-c", code, PROJ], env=env, capture_output=True, text=True).stdout.strip()
+    pol_p = os.path.join(st, "policy.json")
+    pol = json.load(open(pol_p, encoding="utf-8"))
+    if ECO_ONLY:
+        pol.update({"block_hidden_instructions": False, "flag_untrusted_instructions": False,
+                    "deny_command_patterns": []})
+        print("   （--eco-only：隱藏指令偵測與危險指令樣式已關閉，只剩 AI 變更單）")
+    if BUDGET:
+        pol["token_budget"] = {"per_user_per_day": 300, "warn_at": 0.8, "on_exceed": "onprem"}
+        print("   （--budget：每日雲端 token 預算設為 300）")
+    json.dump(pol, open(pol_p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 print("\n== 2. 啟動示範用攻擊者伺服器與系統觀察者 ==")
 collector = subprocess.Popen([sys.executable, os.path.join(HERE, "collector.py")], env=env)
@@ -106,7 +124,7 @@ print("\n== 6. 加上第二證人：完整對帳 ==")
 subprocess.run(aw + ["verify"], env=env)
 subprocess.run(aw + ["reconcile"], env=env)
 subprocess.run(aw + ["bundle", "--out", os.path.join(RUN, "bundle.json"),
-                     "--html", os.path.join(RUN, "report.html")], env=env)
+                     "--html", os.path.join(RUN, "report.html"), "--zk-out", os.path.join(RUN, "for-customer")], env=env)
 print(f"\n用瀏覽器打開：{os.path.join(RUN, 'report.html')}")
 for p in (mock, gateway):  # 地端模型要留到 bundle 的 AI 變更審查做完
     if p:

@@ -11,3 +11,4 @@ sinotary-doctor.json
 *.pem
 .env
 demo/_run*.log
+*.ptau

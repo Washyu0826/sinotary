@@ -520,7 +520,7 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
     return {"integrity": integrity, "findings": rep.findings, "annotations": rep.annotations,
             "stats": rep.stats,
             "model_witness": bool(model),
-            "design": {**({"diff": design.get("diff")} if design else {}), **design_out},
+            "design": {**({"diff": design.get("diff")} if design and design.get("diff") else {}), **design_out},
             "calls": [{"id": c.tool_use_id, "name": c.name, "refs": c.refs, "start": c.start,
                        "end": c.end, "command": c.command[:300], "failed": c.failed,
                        "background": c.background} for c in calls]}

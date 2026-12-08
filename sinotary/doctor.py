@@ -197,6 +197,22 @@ def c_kicad():
     return OK, f"kicad-cli {r.stdout.strip()}", ""
 
 
+def c_zk():
+    from . import zkp
+    ok, why = zkp.available()
+    if ok:
+        r = subprocess.run([zkp.node(), "--version"], capture_output=True, text=True, timeout=30)
+        return OK, f"可以產生零知識證明（Node {r.stdout.strip()}；金鑰 {zkp.zk_dir()}）", ""
+    return WARN, f"無法產生零知識證明：{why}", ("安裝 Node.js 18 以上；把 eco_scope.zkey、eco_scope.wasm 放到 repo 的 zk\\ "
+                                         "或 %USERPROFILE%\\.sinotary\\zk（或設定 SINOTARY_ZK_DIR）。驗證證明不受影響。")
+
+
+def c_budget():
+    from . import budget, policy
+    st = budget.status(policy.load(None))
+    return OK, f"計量帳號 {st['user']}；今天雲端 {st['cloud']['tokens']:,} token、地端 {st['onprem']['tokens']:,} token", ""
+
+
 def c_home():
     from .paths import home_dir
     d = home_dir()
@@ -225,6 +241,8 @@ def run(port: int = 8788, out: str | None = None, verbose: bool = False) -> int:
     d.check("地端模型端點（AMD）", c_onprem)
     d.check("Claude Code", c_claude)
     d.check("KiCad", c_kicad)
+    d.check("零知識證明（Node＋金鑰）", c_zk)
+    d.check("Token 計量", c_budget)
     fails = [r for r in d.results if r["status"] == FAIL]
     warns = [r for r in d.results if r["status"] == WARN]
     print(f"\n結果：{len(d.results) - len(fails) - len(warns)} 項通過、{len(warns)} 項警告、{len(fails)} 項失敗")

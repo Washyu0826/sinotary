@@ -22,6 +22,10 @@ DEFAULT_POLICY = {
     "capture": "redacted",  # redacted：紀錄只存雜湊與遮罩過的預覽；full：另存完整請求（事故調查時開）
     "block_hidden_instructions": True,
     "flag_untrusted_instructions": True,
+    "eco": None,  # AI 變更單：enforce／audit／off；None＝跟著 mode（enforce→enforce、monitor→audit）
+    # "eco_table": [...]            決策表：任務類型 → 允許的動作（預設見 eco.DEFAULT_TABLE）
+    # "token_budget": {"per_user_per_day": 2000000, "warn_at": 0.8, "on_exceed": "onprem"}
+    # "token_prices": {"usd_per_mtok": {...}, "usd_twd": 32}
     "deny_paths": [".env", ".ssh/", "id_rsa", "id_ed25519", ".aws/credentials", ".npmrc", ".pypirc",
                    ".git-credentials", ".claude/settings", ".sinotary/"],
     "deny_command_patterns": [
@@ -183,7 +187,7 @@ def evaluate(tool: dict, ctx: Context, pol: dict) -> dict:
     cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
 
     # 刪除電路元件：被刪掉的元件編號如果只出現在隱藏文字裡、使用者沒提過，就是被植入的指令
-    removed = _removed_refs(name, inp)
+    removed = _removed_refs(name, inp) if pol.get("block_hidden_instructions", True) else set()
     if removed:
         said = {r for r in removed if any(re.search(rf"(?<![A-Za-z0-9]){r}(?![0-9])", t) for t in ctx.trusted)}
         for src, text in ctx.untrusted:
@@ -252,6 +256,8 @@ def _removed_refs(name: str | None, inp: dict) -> set[str]:
 def block_text(tool: dict, decision: dict) -> str:
     inp = tool.get("input") or {}
     what = inp.get("command") or inp.get("file_path") or inp.get("url") or ""
+    extra = (f"\n同時也超出 AI 變更單 {decision.get('eco_id')} 的範圍：{decision.get('eco_evidence')}。"
+             if decision.get("eco_id") and decision.get("rule") != "eco_scope" else "")
     return (f"⛔ SiNotary 已攔截模型要求的 {tool.get('name')}：{str(what)[:160]}\n"
-            f"原因：{decision.get('reason')}。\n"
+            f"原因：{str(decision.get('reason')).rstrip('。')}。{extra}\n"
             "這個工具呼叫沒有交給 agent 執行。如果這真的是你要的操作，請自己確認後明確下指令。")

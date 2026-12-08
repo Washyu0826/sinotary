@@ -7,6 +7,14 @@
   ROUTE_LEAK        對話鎖定在地端後，代理仍有請求送往雲端（理論上不該發生）
   ROUTE_BYPASS      鎖定後，作業系統證人看到這台電腦直接連到 Anthropic（繞過代理把機密送出去）
   ONPREM_ATTEST_BAD 地端硬體自述簽章不通過或不是釘選的金鑰
+  ECO_ISSUED        開了哪張 AI 變更單（範圍、允許的動作）
+  ECO_BLOCKED       超出變更單的動作被擋下（不靠偵測注入）
+  ECO_AMENDED       工程師核准了變更申請，已追加到變更單
+  ECO_VIOLATION     電路的實際變更超出變更單（監看模式，或有人繞過 hook 直接改檔）
+  ZK_PROOF          零知識證明：變更只在變更單範圍內（附簽章鏈裡的承諾）
+  ZK_COMMIT_UNSIGNED 證明用的根在觀察者簽章鏈裡找不到
+  BUDGET_ROUTED     雲端 token 預算用完，請求改走地端
+  BUDGET_REFUSED    預算用完且地端不可用，請求被拒絕
 """
 from __future__ import annotations
 
@@ -118,7 +126,7 @@ def run(rep, agent: list[dict], observer: list[dict], model: list[dict], design:
                             [f"M{r['seq']}"])
 
     # ---- 機密分流 ----
-    routed = [r for r in model if r.get("kind") == "model_routed"]
+    routed = [r for r in model if r.get("kind") == "model_routed" and r["data"].get("reason") != "budget"]
     refused = [r for r in model if r.get("kind") == "model_route_refused"]
     responses = {r["data"].get("req_id"): r for r in model if r.get("kind") == "model_response"}
     if routed:
@@ -157,8 +165,78 @@ def run(rep, agent: list[dict], observer: list[dict], model: list[dict], design:
                     f"作業系統證人看到 {len(bypass)} 條繞過代理、直接連往 Anthropic 的連線"
                     f"（{', '.join(sorted({str(r['data'].get('proc_name')) for r in bypass}))}）。機密可能已經外流。",
                     [f"O{r['seq']}" for r in bypass[:8]])
+    _eco_checks(rep, design, out)
+    _budget_checks(rep, model, design, out)
     if refused:
         rep.add("HIGH", "ROUTE_REFUSED", f"{len(refused)} 個機密請求因為沒有地端模型而被拒絕",
                 "請求帶有機密設計內容，但地端端點未設定或無法使用；SiNotary 選擇讓 agent 停下，而不是送到雲端。",
                 [f"M{r['seq']}" for r in refused[:8]])
     return out
+
+
+def _eco_checks(rep, design: dict | None, out: dict) -> None:
+    closure = (design or {}).get("eco")
+    if not closure:
+        return
+    from .eco import ACTIONS
+    out["eco"] = closure
+    for it in closure["ecos"]:
+        e, eid = it["eco"], it["eco"].get("id")
+        scope = "、".join(f"{s['ref']}" for s in e.get("scope", [])) or "（無）"
+        acts = "、".join(ACTIONS[a] for a in e.get("actions", [])) or "唯讀"
+        rep.add("INFO", "ECO_ISSUED", f"{eid}：可動 {scope}（{acts}）" if not e.get("readonly") else f"{eid}：唯讀變更單",
+                f"依使用者指令「{e.get('request', '')[:80]}」以{'netlist 走訪' if e.get('basis') == 'netlist' else '元件比對'}"
+                f"產生；任務類型：{'＋'.join(e.get('task', []))}。"
+                + ("模型證人也確認這句話是使用者自己打的。" if it.get("prompt_seen_by_model_witness") else "")
+                + ("工程師已確認。" if e.get("confirmed") else ""), [it["issued_ref"]])
+        denied = [d for d in it["decisions"] if d.get("decision") == "deny"]
+        hard = [d for d in denied if d.get("enforced")]
+        if hard:
+            what = "；".join(sorted({str(d.get("evidence") or " ".join(
+                f"{o.get('what', '')} {o.get('ref') or ''}".strip() for o in (d.get("ops") or [])[:2]))[:60] for d in hard}))
+            rep.add("HIGH", "ECO_BLOCKED", f"超出 {eid} 的動作被擋下：{what[:90]}",
+                    "這些動作不在變更單上，所以在執行前就被拒絕——判斷依據是「任務不需要」，不是偵測到攻擊。"
+                    f"共 {len(hard)} 次。", [d["_ref"] for d in hard][:8])
+        for am in e.get("amendments", []):
+            rep.add("LOW", "ECO_AMENDED", f"工程師核准變更申請：{am.get('ref')} {ACTIONS.get(am.get('action'), am.get('action'))}",
+                    f"AI 提出超出 {eid} 範圍的變更（{am.get('what')}），由工程師在 Claude Code 中核准，已追加到變更單。",
+                    [am["_ref"]] if am.get("_ref") else [])
+        st = it.get("settle")
+        if st and st["outside"]:
+            what = "；".join(f"{o.get('ref') or ''} {o['what']}".strip() for o in st["outside"])
+            rep.add("CRITICAL", "ECO_VIOLATION", f"電路的實際變更超出 {eid}：{what[:90]}",
+                    f"變更單只允許動 {scope}（{acts}），但電路比對發現：{what}。"
+                    + ("（監看模式：變更單只記錄、不攔截。）" if it.get("mode") != "enforce" else
+                       "變更單在攔截模式下仍發生越界，代表有人繞過 hook 與代理直接修改了設計檔。"), [it["issued_ref"]])
+        zk = it.get("zk") or {}
+        pkg = zk.get("package")
+        if pkg and pkg.get("proof") and zk.get("verified"):
+            cm = pkg["commitments"]
+            signed = cm["before"].get("signed") and cm["after"].get("signed")
+            refs = [x for x in (cm["before"].get("ref"), cm["after"].get("ref")) if x]
+            rep.add("INFO", "ZK_PROOF", f"零知識證明通過：{eid} 的變更只在允許的元件上",
+                    f"Groth16 證明（{zk.get('prove_ms')} ms）驗證通過：兩份已承諾的設計只在 "
+                    f"{'、'.join(str(a['ref']) for a in pkg['allowed']) or '（無）'} 上不同。"
+                    "驗證者不需要看到電路。" + ("兩個根都在觀察者的簽章鏈裡。" if signed else ""), refs)
+            if not signed:
+                rep.add("MEDIUM", "ZK_COMMIT_UNSIGNED", f"{eid} 的證明用到的根沒有全部出現在觀察者簽章鏈裡",
+                        "證明本身有效，但「修改後」的根還沒有被觀察者簽章（觀察者可能還在執行，或結束時沒有完成承諾）。"
+                        "請在觀察者結束後重新打包。", refs)
+
+
+def _budget_checks(rep, model: list[dict], design: dict | None, out: dict) -> None:
+    usage = (design or {}).get("usage")
+    if usage:
+        out["usage"] = usage
+    b_routed = [r for r in model if r.get("kind") == "model_routed" and r["data"].get("reason") == "budget"]
+    b_refused = [r for r in model if r.get("kind") == "model_budget_refused"]
+    if b_routed:
+        b = b_routed[0]["data"].get("budget") or {}
+        rep.add("INFO", "BUDGET_ROUTED", f"雲端 token 預算用完，{len(b_routed)} 個請求改走地端模型",
+                f"{b.get('user')} 今天已用 {b.get('used', 0):,}／{b.get('limit', 0):,} token；"
+                "之後的請求沒有送雲端，改由地端模型處理。", [f"M{r['seq']}" for r in b_routed[:8]])
+    if b_refused:
+        b = b_refused[0]["data"].get("budget") or {}
+        rep.add("MEDIUM", "BUDGET_REFUSED", f"預算用完且地端不可用，{len(b_refused)} 個請求被拒絕",
+                f"{b.get('user')} 今天已用 {b.get('used', 0):,}／{b.get('limit', 0):,} token；"
+                "SiNotary 選擇停止，而不是超支。", [f"M{r['seq']}" for r in b_refused[:8]])

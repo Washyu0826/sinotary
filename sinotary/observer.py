@@ -200,6 +200,34 @@ class Observer:
                                      "shrunk": shrunk, "prev_size": self.last_agent_size})
         self.last_agent_head, self.last_agent_size = h, size
 
+    def commit_design(self, key: str, reason: str, eco_id: str | None = None) -> None:
+        """把某份設計快照的 ZK 承諾（Poseidon Merkle 根）寫進簽章鏈。之後的零知識證明就是對這些根做的。"""
+        try:
+            from . import zkcommit
+            from .paths import project_state_dir
+            c = zkcommit.commit_snapshot(project_state_dir(self.project_dir), key)
+            if c:
+                self.emit("design_commit", {"key": key, "root": c["root"], "n_slots": c["n_slots"],
+                                            "reason": reason, "eco_id": eco_id,
+                                            "scheme": "poseidon-merkle-512/salted-sha256-leaves"})
+        except Exception as e:
+            self.log_error("commit_design", e)
+
+    def witness_eco(self, final: bool = False) -> None:
+        """有新的 AI 變更單 → 為它開工前的快照做承諾；結束時再為最後的狀態做一次。"""
+        from . import eco, schdiff
+        from .paths import project_state_dir
+        st = project_state_dir(self.project_dir)
+        cur = eco.current(st)
+        if cur and cur.get("id") != getattr(self, "_last_eco", None) and cur.get("snapshot"):
+            self._last_eco = cur.get("id")
+            self.commit_design(cur["snapshot"], "eco_issued", cur.get("id"))
+        if final:
+            snap = schdiff.snapshot(self.project_dir, st)
+            if snap:
+                self.emit("design_snapshot", {"key": snap["key"], "files": snap["files"], "final": True})
+                self.commit_design(snap["key"], "stop", (cur or {}).get("id"))
+
     def witness_model_log(self) -> None:
         """第三證人（模型代理）的紀錄 head 也由觀察者公證：任何一方事後改寫都會和另一方對不上。"""
         try:
@@ -240,6 +268,8 @@ class Observer:
         own_exe = name0 in ("sinotary", "sinotary.exe", "sn", "sn.exe") and any(f" {x}" in text for x in ("observe", "proxy", "service", "bundle"))
         if "sinotary.hook" in text or "sinotary.cli" in text or own_exe:
             return None  # 我們自己的 hook／CLI 程序，不算 agent 行為
+        if "kicad-cli" in name0 and "design_snapshots" in text.replace("\\", "/"):
+            return None  # hook 開變更單時，對「觀察者資料夾裡的快照」算 netlist；不是 agent 行為
         name = str(info.get("name", "")).lower()
         cmd = str(info.get("cmdline", "")).lower()
         if name.startswith(RUNTIME_NAMES) or any(h in cmd for h in RUNTIME_CMD_HINTS):
@@ -392,6 +422,7 @@ class Observer:
                 self.hb.write_text(str(chain.now_ms()), encoding="utf-8")
                 self.witness_agent_log("poll")
                 self.witness_model_log()
+                self.witness_eco()
                 if time.time() - last_cp >= self.checkpoint_every and self.events_since_cp > 0:
                     msg = self.checkpoint()
                     last_cp = time.time()
@@ -426,6 +457,7 @@ class Observer:
             snap = schdiff.snapshot(self.project_dir, project_state_dir(self.project_dir))
             if snap:
                 self.emit("design_snapshot", {"key": snap["key"], "files": snap["files"]})
+                self.commit_design(snap["key"], "start")
         except Exception as e:
             self.emit("design_snapshot_error", {"error": repr(e)[:200]})
         if self.agent_log.exists():
@@ -466,6 +498,10 @@ class Observer:
                 self.etw.stop()
             self.witness_agent_log("stop")
             self.witness_model_log()
+            try:
+                self.witness_eco(final=True)
+            except Exception as e:
+                self.log_error("witness_eco", e)
             for t in self.anchor_threads:
                 t.join(timeout=20)
             self.emit("observer_stop", {"pid": self.self_pid})

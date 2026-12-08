@@ -24,7 +24,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import chain, routing
+from . import budget, chain, routing
+from . import eco as eco_mod
 from . import policy as policy_mod
 from .redact import redact, redact_text
 from .paths import home_dir, project_state_dir
@@ -313,12 +314,20 @@ class ProxyHandler(BaseHTTPRequestHandler):
         key = routing.session_key(body)
         locks = routing.read_locks(state)
         sc = routing.scan(body, idx)
+        bst = None
         if not sc["confidential"] and key not in locks:
-            return None
-        reason = "fingerprint" if sc["confidential"] else "session_locked"
+            # 沒有機密內容：只有在今天的雲端 token 預算用完時才改走地端
+            bst = budget.status(pol)
+            if bst["state"] != "exceeded":
+                return None
+            bst = {k: bst[k] for k in ("user", "limit", "used", "fraction", "on_exceed")}
+            if bst["on_exceed"] != "onprem":
+                return {"reason": "budget", "session": key, "hits": 0, "files": [], "budget": bst,
+                        "error": "budget_exceeded"}
+        reason = "budget" if bst else "fingerprint" if sc["confidential"] else "session_locked"
         cfg = routing.onprem_config(pol)
         info = {"reason": reason, "session": key, "hits": sc["hits"], "files": sc["files"][:10],
-                "locked_since": (locks.get(key) or {}).get("since")}
+                "locked_since": (locks.get(key) or {}).get("since"), **({"budget": bst} if bst else {})}
         if not cfg.get("url"):
             return {**info, "error": "no_onprem_endpoint"}
         if sc["confidential"] and key not in locks:
@@ -374,10 +383,24 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if route:  # 機密內容不在紀錄裡留預覽，只留雜湊
                     for tr in summary["tool_results"]:
                         tr["preview"] = "（機密設計內容，只保留雜湊）"
+                summary["user"] = budget.user(pol)
+                cur_eco = eco_mod.current(state) if eco_mod.mode(pol) != "off" else None
+                if cur_eco:  # 模型證人獨立確認：變更單所依據的那句話，確實出現在使用者自己打的文字裡
+                    import hashlib as _h
+                    seen = any(_h.sha256(t.strip().encode("utf-8")).hexdigest() == cur_eco.get("request_sha256")
+                               for t in ctx.trusted)
+                    summary["eco"] = {"id": cur_eco.get("id"), "sha256": cur_eco.get("sha256"), "prompt_seen": seen}
                 if route and route.get("error"):
                     chain.append(log, "model_request", {"req_id": req_id, "path": self.path, "body_sha256": _sha(body),
                                                         "project_id": state.name, "target": "refused",
                                                         **summary})
+                    if route.get("reason") == "budget":
+                        chain.append(log, "model_budget_refused", {"req_id": req_id, **route})
+                        b = route.get("budget") or {}
+                        return self._fail(403, f"SiNotary：{b.get('user')} 今天的雲端 token 預算已用完"
+                                               f"（{b.get('used', 0):,}／{b.get('limit', 0):,}），"
+                                               + ("而地端模型端點未設定或無法使用，" if route["error"] == "no_onprem_endpoint" else "")
+                                               + "已停止轉送。請明天再試，或請主管調整預算。")
                     chain.append(log, "model_route_refused", {"req_id": req_id, **route})
                     return self._fail(503, "SiNotary：這個請求帶有機密設計內容，但地端模型端點未設定或無法使用；"
                                            "為了不讓機密送到雲端，已拒絕轉送（fail-closed）。")
@@ -413,6 +436,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     chain.append(log, "model_upstream_error", {"req_id": req_id, "error": repr(e)[:300]})
                 except Exception:
                     pass
+            if route and route.get("reason") == "budget":
+                return self._fail(503, f"SiNotary：今天的雲端 token 預算已用完，而地端模型端點連線失敗；"
+                                       f"已停止，不會超支改送雲端：{e!r}"[:300])
             if route:
                 return self._fail(503, f"SiNotary：地端模型端點連線失敗，機密請求不會改送雲端（fail-closed）：{e!r}"[:300])
             return self._fail(502, f"SiNotary：上游連線失敗：{e!r}"[:300])
@@ -444,8 +470,26 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         "attest": ({"claims": att.get("claims"),
                                     **routing.verify_attestation(att, att_pub, _sha(out_body))} if att else None)}
 
+        eco_mode = eco_mod.mode(pol)
+        who = budget.user(pol)
+
         def decide(tool: dict) -> dict:
             dec = policy_mod.evaluate(tool, ctx, pol)
+            if eco_mode != "off":
+                # AI 變更單：不在單上的新增／刪除／改線／外連，在交給 agent 之前就擋下（不靠偵測注入）
+                try:
+                    e, ops, ed = eco_mod.check_tool(state, tool.get("name"), tool.get("input") or {})
+                except Exception:
+                    e, ed = None, {"decision": "allow"}
+                if e and ed["decision"] == "deny":
+                    v = (ed.get("violations") or [{}])[0]
+                    ev = f"{v.get('what', '')} {v.get('ref') or ''}".strip()[:200]
+                    if dec.get("action") == "block":  # 其他規則也擋了：兩個理由都留著
+                        dec = {**dec, "eco_id": e.get("id"), "eco_reason": ed["reason"], "eco_evidence": ev}
+                    else:
+                        dec = {"action": "block" if eco_mode == "enforce" else "would_block", "rule": "eco_scope",
+                               "reason": ed["reason"], "eco_id": e.get("id"), "eco_reason": ed["reason"],
+                               "eco_evidence": ev, "evidence": ev}
             if dec.get("action") == "block" and not enforce:
                 dec = {**dec, "action": "would_block"}  # 監看模式：只記錄
             return dec
@@ -476,6 +520,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                                                            "usage": parser.usage, "text_chars": parser.text_chars,
                                                            "final_text": parser.text_preview(), **att_meta},
                                       rw.decisions)
+                budget.record(who, "onprem" if route else "cloud", parser.usage)
                 for piece in tail:
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
                 self.wfile.write(b"0\r\n\r\n")
@@ -517,6 +562,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self._headers_buffer = []
                 sys.stderr.write(f"[proxy] 無法寫入模型回應紀錄，已中斷連線：{e!r}\n")
                 return
+            budget.record(who, "onprem" if route else "cloud", msg.get("usage") if status == 200 else None)
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

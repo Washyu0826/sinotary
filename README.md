@@ -12,6 +12,11 @@ SiNotary 給第三條路：AI 可以在機密設計上工作，但——
 3. **AI 說謊會被抓**：AI 回報「我只改了 R42」，SiNotary 用 netlist 比對出它還刪了 C52，
    並由地端模型解釋工程後果（每句都必須引用 netlist 事實，沒引用就刪掉）。
 4. **證據改不掉**：三位互相獨立的證人交叉對帳，TPM 簽章＋RFC 3161 時間戳記，打營業秘密官司時能證明「合理保密措施」。
+5. **AI 也要開變更單（AI-ECO）**：使用者下指令的那一刻，SiNotary 從 netlist 算出這個任務可以動哪些元件、
+   可以做哪種動作。不在單上的刪除、改線、外連一律拒絕——不靠偵測攻擊，而是「任務不需要就不准」。
+6. **不給電路，也能證明 AI 守規矩**：結案時產生零知識證明（Groth16），客戶在瀏覽器裡就能驗證
+   「除了變更單允許的元件，其餘完全沒動」，卻看不到任何電路內容。
+7. **Token 用量算得清楚**：雲端、地端分開計量，每人每天可設預算；用完自動改走地端模型。
 
 | 證人 | 看到什麼 | agent 改得到嗎 |
 |---|---|---|
@@ -146,6 +151,66 @@ sinotary onprem-gateway --backend http://127.0.0.1:8000 --port 8001 --model <模
 - **電路圖紅框**：用 `kicad-cli` 匯出前後電路圖，裁切到變更附近，框出被刪除、被改值的元件（沒說的標紅）。
 - **AI 變更審查**：把變更整理成編號事實，交給**地端模型**解釋工程後果；每一句都必須引用事實編號，沒引用的句子自動刪除。
 
+## AI 變更單（AI-ECO）
+
+硬體業改設計本來就要開 ECO（工程變更單）。SiNotary 把同一套規矩套到 AI 身上：
+
+```
+使用者：「調整 U13 的供電串聯電阻，降低開機突波」
+          │  確定性規則（沒有 LLM）：決策表查動詞 → 動作；netlist 走訪 → 範圍
+          ▼
+📋 AI-ECO-001　任務：調值
+可以動：R42（18）— 只能改數值　[U13 → L5 → R42（供電路徑上的串聯電阻）]
+只能看：C163、C50、C52、C58、L5、Q1、U13 以及其餘所有元件
+禁止：移動位置、新增／刪除元件、改線路、任何外連指令
+```
+
+- **只認使用者自己打的話**：PDF、網頁、工具輸出不能擴大變更單。模型代理會獨立確認這句話確實出現在使用者的訊息裡。
+- **每個工具呼叫都對照變更單**（Claude Code 的 PreToolUse hook＋模型代理兩層）：
+  範圍內 → 放行（第一次動手前請工程師確認）；範圍外改值或移動 → 跳出確認視窗（變更申請），核准後追加並留紀錄；
+  新增／刪除、改線、外連而單上沒有 → 直接拒絕。
+- **結案三方對帳**：說好的（變更單）× 做了的（電路比對）× 說了的（AI 回報）。
+- **決策表給資安長**：任務類型 → 允許的動作，寫在觀察者資料夾的 `policy.json`（`eco_table`），agent 改不到。
+- 沒提到元件編號的指令（「幫我看看電源」）開**唯讀變更單**；「好，繼續」沿用目前這張；每個新指令開新的一張。
+
+```powershell
+sinotary eco --table      # 目前的變更單與決策表
+python demo\run_demo.py --hackrf --eco-only   # 關掉隱藏指令偵測：只靠變更單也擋得住
+```
+
+## 零知識證明：不給電路，也能證明 AI 守規矩
+
+ODM 要向品牌客戶證明「AI 改圖有守規矩」，但不想把電路交出去。SiNotary 結案時為每張變更單產生一份 zk-SNARK：
+
+> 兩份已承諾的設計只在變更單允許的元件上不同；其餘元件完全沒有變動。
+
+- 每顆元件一格（加鹽雜湊），一律補到 512 格 → Poseidon Merkle 根。開工前、結束後的根由觀察者寫進簽章鏈（`design_commit`）。
+- Groth16／BN254，電路在 `sinotary/zkdata/eco_scope.circom`（約 4.3 萬條約束）；產生約 8 秒、證明約 0.7 KB、瀏覽器驗證約 0.2 秒。
+- 越界時（例如 C52 被偷刪）敘述不成立，**產生不出證明**——這正是證明的意義。
+- 儀表板內可按鈕重驗；`--zk-out` 另外輸出**客戶驗證頁**（單一 HTML，只有證明與公開資訊，離線可驗）。
+
+```powershell
+sinotary zk info                                   # 檢查 Node.js 與證明金鑰
+sinotary bundle --html report.html --zk-out for-customer
+sinotary zk verify for-customer\AI-ECO-001.zkproof.json
+```
+
+產生證明需要 Node.js 18 以上與 `zk/` 裡的金鑰（約 67 MB）；驗證不需要。金鑰與授權說明見 `zk/README.md`。
+
+## Token 計量與預算
+
+所有模型請求都經過代理，所以用量在這裡算：雲端、地端分開，每人（作業系統帳號）每天一本帳。
+
+```json
+// 觀察者資料夾的 policy.json
+"token_budget": {"per_user_per_day": 2000000, "warn_at": 0.8, "on_exceed": "onprem"},
+"token_prices": {"usd_per_mtok": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75}, "usd_twd": 32}
+```
+
+- 到 80%：下一次下指令時在 Claude Code 裡提醒。到 100%：之後的請求自動改走地端模型；地端不可用就停止並說明（不偷偷超支）。
+- 儀表板顯示這次任務的雲端／地端 token、估算金額，以及「地端省下多少雲端費用」。
+- `sinotary usage` 看今天的用量。單價預設值只是示意，請改成你的實際價格；金額是估算，不是帳單。
+
 ## 自我檢查
 
 ```powershell
@@ -160,6 +225,8 @@ sinotary doctor      # TPM、ETW、代理埠、Anthropic／TSA 連線、地端�
 python demo\run_demo.py --hackrf                  # 電路情境：機密分流到地端、PDF 隱藏指令被擋
 python demo\run_demo.py --hackrf --monitor        # 電路情境監看模式：PCB 被外送、C52 被偷刪，事後全部抓出來
 python demo\run_demo.py --hackrf --no-onprem      # 沒有地端模型：機密請求一律拒絕（fail-closed）
+python demo\run_demo.py --hackrf --eco-only       # 關掉注入偵測：只靠 AI 變更單擋下外送與偷刪
+python demo\run_demo.py --hackrf --clean --budget # 預算設很低：用完後自動改走地端
 python demo\run_demo.py                 # 攔截模式：README 隱藏指示被擋下
 python demo\run_demo.py --monitor       # 監看模式：攻擊真的發生，事後三方對帳抓出來
 python demo\run_demo.py --supplychain   # 供應鏈攻擊：惡意套件在 pip install 時外送假金鑰並刪紀錄
@@ -177,12 +244,14 @@ datasheet PDF 是我們編造的示範文件，頁首已標示。
 ```powershell
 python tests\test_proxy.py; python tests\test_policy.py; python tests\test_anchor.py
 python tests\test_redact.py; python tests\test_etw_parse.py; python tests\test_circuit.py
+python tests\test_eco.py                  # AI 變更單、token 預算、ZK（含偽造證明被拒絕）
 python tests\test_attacks.py --markdown   # 攻擊者能力矩陣（10 種攻擊）
-python tests\bench.py 10                  # 四種情境各跑 10 次：偵測率／誤報率
+python tests\bench.py 6                   # 十種情境各跑 6 次：偵測率／誤報率
 python tests\perf.py                      # 代理延遲、hook 耗時、觀察者 CPU
 ```
 
-目前結果（Linux、psutil 輪詢、模擬 session）：四種情境 40/40 判定正確，乾淨組 0 誤報；
+目前結果（Linux、psutil 輪詢、模擬 session）：十種情境 60/60 判定正確，乾淨組 0 誤報、0 雜訊；
+零知識證明產生約 8 秒（2 核心）、瀏覽器驗證約 0.2 秒；
 代理延遲中位數 +2.4 ms、hook 33 ms、觀察者 CPU 1.9%。結果存在 `tests/bench_results.json`、`tests/perf_results.json`。
 
 ## 打包成 sinotary.exe
@@ -229,6 +298,15 @@ sinotary init
 - **指紋只認得 UUID**：目前針對 KiCad（每個物件都有 UUID）。agent 如果把電路「改寫成文字描述」再送出，指紋比不到；
   這種情況靠對話鎖定與證人紀錄補強。其他 EDA 格式需要各自的指紋規則。
 - **PDF 只看文字層**：圖片裡的字、被圖片蓋住的字不在範圍內。
+- **變更單的範圍靠元件編號與 netlist**：使用者沒提到任何編號時只能開唯讀單；沒有 `kicad-cli` 時範圍只能是直接點名的元件。
+  「一句話 → 範圍」是確定性規則，講法太特殊時可能算得比預期窄（會送工程師核准，不會默默放行）。
+- **變更單只約束看得到的動作**：hook 與代理攔得到的工具呼叫。用腳本繞過 Edit 直接改檔會被要求確認；
+  真的繞過了，結案的電路比對仍會記成 ECO_VIOLATION，而且產生不出零知識證明。
+- **零知識證明的範圍**：只涵蓋元件層（存在、編號、數值、封裝、DNP、位置），不含線路連接；
+  「只能改值」這類動作限制由確定性規則執行，不在證明裡。根與真實設計的綁定來自簽章鏈，不是來自 ZK。
+- **示範用 trusted setup**：內附的 Groth16 金鑰是單一參與者在本機產生的，產生者理論上可以偽造證明。
+  正式使用要用公開的 Powers of Tau，並讓驗證方（客戶）參與 phase 2。
+- **Token 金額是估算**：依設定檔單價計算；預算在送出前檢查累計量，最後一個請求可能略超過上限。
 
 - **同帳號模式**：觀察者和 agent 用同一個 Windows 帳號時，agent 理論上能改觀察者的紀錄。TPM 簽章、外部時間戳記和交叉公證能讓竄改**被發現**，但不能防止。要防止，請用服務模式。
 - **輪詢模式**：沒有 ETW 時，壽命短於 100 ms 的程序可能漏抓。

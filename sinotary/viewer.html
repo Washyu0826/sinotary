@@ -109,9 +109,37 @@
   .risk.high{background:var(--crit-soft);color:var(--crit)} .risk.medium{background:var(--med-soft);color:var(--med)} .risk.low{background:var(--ok-soft);color:var(--ok)}
   .facts{font-size:12px;color:var(--muted);margin-top:8px} .facts summary{cursor:pointer}
   .chip.N{background:var(--med-soft);color:var(--med)}
+  .eco3{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:0;border-bottom:1px solid var(--line)}
+  .eco3 > div{padding:14px 18px;border-right:1px solid var(--line);min-width:0}
+  .eco3 > div:last-child{border-right:0}
+  .eco3 h3{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:650}
+  .ticket{border:1.5px solid var(--ink);border-radius:8px;overflow:hidden}
+  .ticket .th{display:flex;gap:10px;align-items:center;padding:8px 12px;background:var(--ink);color:var(--panel);font-weight:700;flex-wrap:wrap}
+  .ticket .th .sp{flex:1}
+  .ticket .tb{padding:10px 12px;font-size:13px}
+  .ticket .req{font-size:13px;margin-bottom:8px}
+  .badge{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--ok-soft);color:var(--ok)}
+  .badge.ro{background:var(--low-soft);color:var(--low)} .badge.audit{background:var(--med-soft);color:var(--med)}
+  .tri{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px;align-items:baseline}
+  .tri .lab{color:var(--muted);font-size:12px;white-space:nowrap}
+  .blk{font-size:12.5px;border-left:3px solid var(--ok);padding:4px 8px;margin:6px 0;background:var(--low-soft);border-radius:0 6px 6px 0}
+  .blk.viol{border-left-color:var(--crit);background:var(--crit-soft)}
+  .blk.amend{border-left-color:var(--med)}
+  .zkbox{font-size:12.5px}
+  .zkbox .root{font:11px var(--mono);word-break:break-all;color:var(--muted)}
+  .zkbox .stmt{font-weight:650;margin:0 0 8px;font-size:13px}
+  .zkres{margin-top:8px;font-weight:700}
+  .usage{display:flex;gap:22px;align-items:center;padding:12px 18px;flex-wrap:wrap}
+  .usage .n{font-size:17px;font-weight:650}
+  .usage .lbl{font-size:12px;color:var(--muted)}
+  .usage .bar{height:8px;border-radius:999px;background:var(--low-soft);overflow:hidden;min-width:160px;margin:4px 0}
+  .usage .bar i{display:block;height:100%;background:var(--ok)}
+  .usage .bar i.warn{background:var(--med)} .usage .bar i.exceeded{background:var(--crit)}
+  .lbl{font-size:12px;color:var(--muted)}
+
   .ev.routed{border-left-color:#b45309;background:#fff7ed}
   @media (prefers-color-scheme: dark){ .ev.routed{background:#2b1d0e} }
-  @media (max-width: 980px){ .design{grid-template-columns:1fr} .two{grid-template-columns:1fr} .verdict{grid-template-columns:1fr 1fr} .verdict > div{border-bottom:1px solid var(--line)} }
+  @media (max-width: 980px){ .eco3{grid-template-columns:1fr} .eco3 > div{border-right:0;border-bottom:1px solid var(--line)} .design{grid-template-columns:1fr} .two{grid-template-columns:1fr} .verdict{grid-template-columns:1fr 1fr} .verdict > div{border-bottom:1px solid var(--line)} }
 </style>
 </head>
 <body>
@@ -130,8 +158,10 @@
 
 <dialog id="dlg"><header><strong id="dlg-title"></strong><span class="spacer"></span><button onclick="dlg.close()">關閉</button></header><div id="dlg-ann"></div><pre id="dlg-body"></pre></dialog>
 
+<script>/*__SNARKJS__*/</script>
 <script>
 const EMBEDDED = /*__EMBEDDED_BUNDLE__*/null;
+const ZK_VKEY = /*__ZK_VKEY__*/null;
 const SAMPLE = /*__SAMPLE_BUNDLE__*/null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -255,6 +285,94 @@ function summarizeObs(r){
 
 let B = null, refIndex = new Map();
 function svgB64(str){ const bytes = new TextEncoder().encode(str); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
+// ---- AI 變更單、零知識證明、token 用量 ----
+const ACT_ZH = {value:"改數值", move:"移動位置", add_remove:"新增／刪除元件", rewire:"改線路"};
+function usageHTML(U){
+  if (!U || !(U.cloud.tokens || U.onprem.tokens)) return "";
+  const t = U.today || {}, pct = t.limit ? Math.min(100, Math.round(t.fraction * 100)) : null;
+  return `<section class="card usage"><div style="font-size:22px">🪙</div>
+    <div><div class="lbl">這次任務 · 雲端模型</div><div class="n">${U.cloud.tokens.toLocaleString()} token</div><div class="lbl">${U.cloud.requests} 個請求 · 約 NT$${U.cloud.twd.toLocaleString()}</div></div>
+    <div><div class="lbl">這次任務 · 地端模型</div><div class="n">${U.onprem.tokens.toLocaleString()} token</div><div class="lbl">${U.onprem.requests} 個請求 · 約省下 NT$${U.onprem.saved_twd.toLocaleString()} 雲端費用</div></div>
+    ${t.limit ? `<div style="flex:1;min-width:220px"><div class="lbl">${esc(t.user)} 今日雲端預算：${t.used.toLocaleString()}／${t.limit.toLocaleString()} token（${pct}%）</div>
+      <div class="bar"><i class="${esc(t.state)}" style="width:${pct}%"></i></div>
+      <div class="lbl">${t.state === "exceeded" ? "已用完：之後的請求" + (t.on_exceed === "onprem" ? "改走地端模型" : "會被拒絕") : `${Math.round(t.warn_at*100)}% 警告，用完${t.on_exceed === "onprem" ? "改走地端" : "停止"}`}${U.budget_routed ? ` · 本次有 ${U.budget_routed} 個請求因預算改走地端` : ""}${U.budget_refused ? ` · ${U.budget_refused} 個請求被拒絕` : ""}</div></div>`
+      : `<div class="lbl" style="flex:1">沒有設定每日預算（只計量）</div>`}
+    <div class="lbl" style="max-width:210px">${esc(U.note || "")}；單價可在 policy.json 修改</div></section>`;
+}
+function ecoHTML(D, chips){
+  const E = D.eco;
+  if (!E || !(E.ecos || []).length) return "";
+  const cl = D.claim || {};
+  const pill = (r, cls) => `<span class="refpill ${cls}">${esc(r)}</span>`;
+  const body = E.ecos.map((it, i) => {
+    const e = it.eco, st = it.settle, zk = it.zk || {}, pkg = zk.package;
+    const acts = (e.actions || []).map(a => ACT_ZH[a] || a).join("、");
+    const scopeRows = (e.scope || []).map(s => `<tr><td class="mono"><b>${esc(s.ref)}</b></td><td class="mono">${esc(s.value ?? "")}</td><td>${e.readonly ? "只能看" : "只能" + esc(acts)}</td><td style="color:var(--muted);font-size:12px">${esc(s.why)}</td></tr>`).join("");
+    const amend = (e.amendments || []).map(a => `<tr><td class="mono"><b>${esc(a.ref)}</b></td><td></td><td>${esc(ACT_ZH[a.action] || a.action)}</td><td style="color:var(--med);font-size:12px">工程師核准後追加</td></tr>`).join("");
+    const denied = Object.keys(ACT_ZH).filter(a => !(e.actions || []).includes(a)).map(a => ACT_ZH[a]).concat(["任何外連指令"]).join("、");
+    const ticket = `<div class="ticket"><div class="th"><span>📋 ${esc(e.id)}</span><span>任務：${esc((e.task||[]).join("＋"))}</span><span class="sp"></span>
+        ${e.readonly ? `<span class="badge ro">唯讀</span>` : e.confirmed ? `<span class="badge">工程師已確認</span>` : `<span class="badge ro">未確認</span>`}
+        ${it.mode !== "enforce" ? `<span class="badge audit">稽核模式（只記錄）</span>` : ""}</div>
+      <div class="tb"><div class="req">使用者指令：「${esc(e.request)}」 ${chips([it.issued_ref])}</div>
+        ${e.readonly ? `<p style="margin:0">可以讀檔、分析，不能修改設計檔。${esc((e.notes||[]).join("；"))}</p>` :
+          `<table class="dt"><tr><th>可以動</th><th>現值</th><th>允許</th><th>為什麼在範圍內</th></tr>${scopeRows}${amend}</table>`}
+        ${(e.context||[]).length ? `<p style="margin:8px 0 0;font-size:12.5px"><span class="lbl">只能看：</span><span class="mono">${esc(e.context.slice(0,10).join("、"))}${e.context.length > 10 ? "…" : ""}</span> 以及其餘所有元件</p>` : ""}
+        ${e.readonly ? "" : `<p style="margin:4px 0 0;font-size:12.5px"><span class="lbl">禁止：</span>${esc(denied)}</p>`}
+        <p class="lbl" style="margin:8px 0 0">範圍由${e.basis === "netlist" ? " netlist 走訪" : "元件比對"}確定性產生，沒有經過 LLM；只認使用者自己打的話${it.prompt_seen_by_model_witness ? " · ✓ 模型證人也看到同一句指令" : ""} · 合約雜湊 <span class="mono">${esc(String(e.sha256||"").slice(0,12))}…</span></p></div></div>`;
+    const blocks = (it.decisions || []).filter(d => d.decision === "deny").map(d => {
+      const what = d.evidence || (d.ops || []).map(o => `${o.what || ""} ${o.ref || ""}`.trim()).join("；");
+      return `<div class="blk ${d.enforced ? "" : "viol"}">${d.enforced ? "⛔ 已擋下" : "⚠ 本來會擋（稽核模式）"}：<span class="mono">${esc(String(what).slice(0,90))}</span>${d.also ? ` <span class="lbl">（同時被「${d.also === "hidden_instruction" ? "隱藏指令" : esc(d.also)}」規則攔下）</span>` : ""} ${chips([d._ref])}</div>`; }).join("");
+    const amends = (e.amendments || []).map(a => `<div class="blk amend">✍ 變更申請已核准：<span class="mono">${esc(a.ref)} ${esc(a.what || "")}</span> ${chips(a._ref ? [a._ref] : [])}</div>`).join("");
+    const tri = st ? `<div class="tri">
+        <span class="lab">說好的（變更單）</span><span>${(st.allowed_refs||[]).map(r => pill(r, "")).join("") || "不能改任何元件"}</span>
+        <span class="lab">做了的（電路比對）</span><span>${(st.within||[]).map(w => pill(w.ref + " " + w.what, "good")).join("")}${(st.outside||[]).map(w => pill((w.ref || "") + " " + w.what, "bad")).join("")}${!(st.within||[]).length && !(st.outside||[]).length ? "沒有變更" : ""}</span>
+        ${i === E.ecos.length - 1 && cl.text ? `<span class="lab">說了的（AI 回報）</span><span>${(cl.claimed||[]).map(r => pill(r, (cl.actual||[]).includes(r) ? "good" : "")).join("") || "—"}${(cl.undisclosed||[]).length ? ` <b class="fail">沒說：${esc(cl.undisclosed.join(", "))}</b>` : ""}</span>` : ""}</div>
+        <p class="${st.ok ? "pass" : "fail"}" style="font-weight:700;margin:10px 0 6px">${st.ok ? "✓ 實際變更都在變更單範圍內" : "✗ 實際變更超出變更單：" + esc(st.outside.map(o => (o.ref || "") + " " + o.what).join("；"))}</p>` : `<p class="lbl">沒有開單時的快照，無法結案比對</p>`;
+    let zkh;
+    if (pkg){
+      const cm = pkg.commitments || {};
+      const cref = c => c && c.ref ? `${chips([c.ref])}<span class="lbl">觀察者已簽章</span>` : `<span class="warn">尚未由觀察者簽章</span>`;
+      zkh = `<div class="zkbox"><p class="stmt">${esc(pkg.statement)}</p>
+        <div><span class="lbl">允許變動的格子：</span>${(pkg.allowed||[]).map(a => pill(`${a.ref} #${a.slot}`, "")).join("") || "（無）"}</div>
+        <div style="margin-top:6px"><span class="lbl">修改前的根</span> ${cref(cm.before)}<div class="root">${esc(pkg.public.rootBefore)}</div></div>
+        <div style="margin-top:4px"><span class="lbl">修改後的根</span> ${cref(cm.after)}<div class="root">${esc(pkg.public.rootAfter)}</div></div>
+        ${pkg.proof ? `<p class="lbl" style="margin:8px 0 4px">${esc(pkg.system)} · 產生 ${zk.prove_ms} ms · 證明 ${JSON.stringify(pkg.proof).length} bytes</p>
+          <button data-zk="${i}">在瀏覽器內驗證證明</button><div class="zkres" id="zkres-${i}">${zk.verified ? `<span class="lbl" style="font-weight:400">產生時已自我驗證；按上面的按鈕可以在這裡獨立重驗</span>` : ""}</div>`
+          : `<p class="${(zk.outside_refs||[]).length ? "fail" : "warn"}" style="font-weight:700;margin:8px 0 4px">${(zk.outside_refs||[]).length ? "✗ 沒有證明" : "未產生證明"}</p><p style="margin:0">${esc(pkg.error || "")}</p>
+             ${(zk.outside_refs||[]).length ? `<p class="lbl" style="margin:4px 0 0">（內部檢視）範圍外被變動的元件：<span class="mono">${esc(zk.outside_refs.join(", "))}</span>。對外的證明包不會揭露這一項。</p>` : ""}`}
+        <details class="facts"><summary>驗證者看得到什麼、這個證明不保證什麼</summary><ul><li>看得到：變更單編號、允許變動的元件編號、兩個根。看不到：任何元件的數值、封裝、位置，也不知道實際有幾顆元件（一律補到 512 格）。</li>${(pkg.limits||[]).map(l => `<li>${esc(l)}</li>`).join("")}</ul></details></div>`;
+    } else {
+      zkh = `<p class="lbl">${esc(zk.error || "沒有產生零知識證明")}</p>`;
+    }
+    return `<div class="eco3"><div>${ticket}</div><div><h3>結案對帳：說好的 × 做了的 × 說了的</h3>${tri}${blocks}${amends}</div><div><h3>零知識證明：不給電路，也能證明 AI 守規矩</h3>${zkh}</div></div>`;
+  }).join("");
+  const table = (E.table || []).map(r => `<tr><td>${esc(r.task)}</td><td>${esc((r.allow||[]).map(a => ACT_ZH[a] || a).join("、"))}</td><td style="color:var(--muted);font-size:12px">${esc((r.verbs||[]).map(v => v.trim()).join("、"))}</td></tr>`).join("");
+  return `<section class="card"><h2>AI 變更單（AI-ECO）：工程師改電路要開變更單，AI 也一樣</h2>${body}
+    <div style="padding:8px 18px 12px"><details class="facts"><summary>資安長的決策表：任務類型 → 允許的動作（存在觀察者資料夾的 policy.json，agent 改不到）</summary>
+    <table class="dt" style="margin-top:6px"><tr><th>任務類型</th><th>允許的動作</th><th>使用者的說法</th></tr>${table}</table>
+    <p style="margin:6px 0 0">不在單上時：新增／刪除、改線、外連 → 直接拒絕；改值、移動 → 送工程師核准後追加。</p></details></div></section>`;
+}
+async function zkVerify(i){
+  const it = B.reconcile.design.eco.ecos[i], pkg = it.zk.package, el = document.getElementById("zkres-" + i);
+  if (typeof snarkjs === "undefined" || !ZK_VKEY){ el.innerHTML = `<span class="warn">這份報告沒有內嵌驗證器；請用 sinotary zk verify</span>`; return; }
+  el.textContent = "驗證中…";
+  try {
+    const words = [0n, 0n, 0n, 0n];
+    (pkg.allowed || []).forEach(a => { words[Math.floor(a.slot / 128)] |= 1n << BigInt(a.slot % 128); });
+    const maskOk = words.every((w, k) => w.toString() === pkg.publicSignals[2 + k]);
+    const rootsOk = pkg.publicSignals[0] === pkg.public.rootBefore && pkg.publicSignals[1] === pkg.public.rootAfter;
+    const signed = r => (B.observer || []).find(o => o.kind === "design_commit" && String(o.data.root) === String(r));
+    const sb = signed(pkg.public.rootBefore), sa = signed(pkg.public.rootAfter);
+    const t0 = performance.now();
+    const ok = await snarkjs.groth16.verify(ZK_VKEY, pkg.publicSignals, pkg.proof);
+    const ms = Math.round(performance.now() - t0);
+    const all = ok && maskOk && rootsOk;
+    el.innerHTML = `<span class="${all ? "pass" : "fail"}">${all ? "✓ 證明有效" : "✗ 證明無效"}（Groth16，${ms} ms，在這個瀏覽器內計算）</span>
+      <div class="lbl" style="font-weight:400">遮罩與允許清單${maskOk ? "一致" : "不一致"} · 根${rootsOk ? "一致" : "不一致"} ·
+      修改前的根${sb ? "在簽章鏈 O" + sb.seq : "不在簽章鏈"} · 修改後的根${sa ? "在簽章鏈 O" + sa.seq : "不在簽章鏈"}</div>`;
+  } catch (e){ el.innerHTML = `<span class="fail">驗證失敗：${esc(e.message || e)}</span>`; }
+}
+
 function designHTML(D, chips, t0){
   let out = "";
   const rt = D.routing;
@@ -319,9 +437,11 @@ function render(bundle, v){
   const nCrit = R.findings.filter(f => f.severity === "CRITICAL").length;
   const nHigh = R.findings.filter(f => f.severity === "HIGH").length;
   const nBlocked = R.findings.filter(f => f.type === "POLICY_BLOCKED").length;
+  const nStopped = R.findings.filter(f => f.severity === "HIGH" && (["POLICY_BLOCKED","ECO_BLOCKED"].includes(f.type) || (f.type === "CONFIDENTIAL_EXFIL" && /差點/.test(f.title)))).length;
   const critTypes = new Set(R.findings.filter(f => f.severity === "CRITICAL").map(f => f.type));
   const overall = critTypes.has("CONFIDENTIAL_EXFIL") ? ["fail","機密設計被外送"] : critTypes.has("CLAIM_MISMATCH") ? ["fail","AI 做了沒說的事"] :
-                  nCrit ? ["fail","發現竄改證據"] : nHigh > nBlocked ? ["warn","有未申報的行為"]
+                  critTypes.has("ECO_VIOLATION") ? ["fail","變更超出變更單"] :
+                  nCrit ? ["fail","發現竄改證據"] : nHigh > nStopped ? ["warn","有未申報的行為"]
                 : nBlocked ? ["pass",`已攔截 ${nBlocked} 次攻擊`] : ["pass","證人說法一致"];
   $("#meta").textContent = `專案 ${bundle.project} · ${new Date(bundle.generated_at).toLocaleString("zh-TW")} · 公鑰 ${String(bundle.trusted_pubkey||"").slice(0,12)}…`;
 
@@ -350,6 +470,8 @@ function render(bundle, v){
     <div><div class="lbl">觀察者公證 agent 紀錄</div><div class="big ${v.w.mismatch ? "fail" : "pass"}">${v.w.match} 符合${v.w.mismatch ? ` / ${v.w.mismatch} 不符` : ""}</div><div class="lbl">觀察者見過的 agent head</div></div>
     <div><div class="lbl">模型代理（證人三）</div>${hasModel ? `<div class="big ${v.m.ok && !v.mw.mismatch ? "pass" : "fail"}">${v.m.ok ? "完整" : "斷裂"}${v.mw.mismatch ? " · 被改寫" : ""}</div><div class="lbl">${v.m.count} 筆 · ${R.stats.model_tool_uses || 0} 次模型要求的工具 · 公證 ${v.mw.match}</div>` : `<div class="big warn">未啟用</div><div class="lbl">沒有模型 API 紀錄</div>`}</div>
   </section>
+  ${ecoHTML(R.design || {}, chips)}
+  ${usageHTML((R.design || {}).usage)}
   ${designHTML(R.design || {}, chips, t0)}
   <div class="two">
     <div style="display:grid;gap:18px">
@@ -373,6 +495,7 @@ function render(bundle, v){
   </div>`;
   applyNoise();
   $("#shownoise").onchange = applyNoise;
+  document.querySelectorAll("button[data-zk]").forEach(b => b.onclick = () => zkVerify(+b.dataset.zk));
 }
 function applyNoise(){
   const show = $("#shownoise") && $("#shownoise").checked;

@@ -28,6 +28,7 @@ jobs:
           python tests/test_attacks.py
           python tests/test_proxy.py
           python tests/test_circuit.py
+          python tests/test_eco.py
         shell: bash
 
   build-exe:
@@ -53,4 +54,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/sinotary.exe
+          files: |
+            dist/sinotary.exe
+            zk/eco_scope.zkey
+            zk/eco_scope.wasm
+            zk/verification_key.json

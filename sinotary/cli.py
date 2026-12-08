@@ -42,8 +42,8 @@ def _handler(shell_form: bool) -> dict:
     exe = sys.executable.replace("\\", "/")
     args = [MARK] if getattr(sys, "frozen", False) else ["-m", MARK]  # sinotary.exe sinotary.hook
     if shell_form:
-        return {"type": "command", "command": f'"{exe}" ' + " ".join(args), "timeout": 10}
-    return {"type": "command", "command": exe, "args": args, "timeout": 10}
+        return {"type": "command", "command": f'"{exe}" ' + " ".join(args), "timeout": 30}
+    return {"type": "command", "command": exe, "args": args, "timeout": 30}
 
 
 def _is_ours(h: dict) -> bool:
@@ -233,9 +233,22 @@ def _design(proj: str) -> dict | None:
         return None
 
 
-def _recon(proj: str, pubkey: str | None):
+def _recon(proj: str, pubkey: str | None, prove: bool = False):
     agent, observer, model = bundle_mod.load(proj)
-    return agent, observer, model, reconcile.reconcile(agent, observer, pubkey, model=model, design=_design(proj))
+    design = _design(proj)
+    st = project_state_dir(proj)
+    try:  # AI 變更單結案（每張各自對帳；prove=True 時同時產生零知識證明）與 token 用量
+        from . import budget, ecoclose
+        closure = ecoclose.close_all(st, proj, agent, observer, model, prove=prove)
+        pol = policy_mod.load(st)
+        extra = {"usage": {**budget.summarize(model, pol), "today": budget.status(pol)}}
+        if closure:
+            closure["table"] = __import__("sinotary.eco", fromlist=["x"]).table_from(pol)
+            extra["eco"] = closure
+        design = {**(design or {}), **extra}
+    except Exception as e:
+        print(f"（變更單結案失敗：{e!r}）", file=sys.stderr)
+    return agent, observer, model, reconcile.reconcile(agent, observer, pubkey, model=model, design=design)
 
 
 def cmd_verify(a) -> int:
@@ -282,7 +295,29 @@ def cmd_report(a) -> int:
 
 def cmd_bundle(a) -> int:
     proj = str(Path(a.project).resolve())
-    agent, observer, model, r = _recon(proj, a.pubkey)
+    agent, observer, model, r = _recon(proj, a.pubkey, prove=not a.no_zk)
+    for it in ((r.get("design") or {}).get("eco") or {}).get("ecos", []):
+        zk = it.get("zk") or {}
+        pkg = zk.get("package") or {}
+        print(f"{it['eco'].get('id')} 零知識證明：" + (f"通過（{zk.get('prove_ms')} ms）" if zk.get("verified") else
+              pkg.get("error") or zk.get("error") or "未產生"))
+        if a.zk_out and pkg.get("proof"):  # 給客戶的證明包：不含任何元件內容
+            outp = Path(a.zk_out) / f"{it['eco'].get('id')}.zkproof.json"
+            outp.parent.mkdir(parents=True, exist_ok=True)
+            outp.write_text(json.dumps(pkg, ensure_ascii=False, indent=1), encoding="utf-8")
+            print(f"  已輸出給驗證方的證明包：{outp}")
+            try:  # 單一 HTML 的客戶驗證頁：只有證明與公開資訊，離線即可驗證
+                base = resources.files("sinotary")
+                page = base.joinpath("zk_verify.html").read_text(encoding="utf-8")
+                js = base.joinpath("zkdata").joinpath("snarkjs.min.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+                page = page.replace("/*__ZK_PKG__*/null", json.dumps(pkg, ensure_ascii=False).replace("</", "<\\/"))
+                page = page.replace("/*__ZK_VKEY__*/null", base.joinpath("zkdata").joinpath("verification_key.json").read_text(encoding="utf-8"))
+                page = page.replace("/*__SNARKJS__*/", js)
+                vp = outp.with_name(f"{it['eco'].get('id')}.verify.html")
+                vp.write_text(page, encoding="utf-8")
+                print(f"  已輸出客戶驗證頁：{vp}")
+            except Exception as e:
+                print(f"（客戶驗證頁產生失敗：{e!r}）", file=sys.stderr)
     rep = report.generate(agent, observer, r, use_llm=not a.no_llm, model=model)
     from . import review as review_mod
     dz = r.get("design") or {}
@@ -310,8 +345,82 @@ def cmd_bundle(a) -> int:
         html = resources.files("sinotary").joinpath("viewer.html").read_text(encoding="utf-8")
         payload = json.dumps(b, ensure_ascii=False).replace("</", "<\\/")
         html = html.replace("/*__EMBEDDED_BUNDLE__*/null", payload)
+        ecos = ((r.get("design") or {}).get("eco") or {}).get("ecos", [])
+        if any(((it.get("zk") or {}).get("package") or {}).get("proof") for it in ecos):
+            try:  # 有零知識證明才內嵌驗證器（snarkjs，約 0.7 MB）：離線也能在瀏覽器裡重驗
+                zd = resources.files("sinotary").joinpath("zkdata")
+                js = zd.joinpath("snarkjs.min.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+                html = html.replace("/*__SNARKJS__*/", js)
+                html = html.replace("/*__ZK_VKEY__*/null", zd.joinpath("verification_key.json").read_text(encoding="utf-8"))
+            except Exception as e:
+                print(f"（無法內嵌 ZK 驗證器：{e!r}）", file=sys.stderr)
         Path(a.html).write_text(html, encoding="utf-8")
         print(f"已輸出可直接開啟的儀表板 {a.html}")
+    return 0
+
+
+def cmd_zk(a) -> int:
+    from . import zkp
+    if a.action == "info":
+        ok, why = zkp.available()
+        import hashlib
+        vk = (zkp.DATA / "verification_key.json")
+        print(f"產生證明：{'可以' if ok else '不行 — ' + why}")
+        print(f"Node.js：{zkp.node() or '找不到'}")
+        print(f"證明金鑰資料夾：{zkp.zk_dir() or '找不到（SINOTARY_ZK_DIR 或 repo 的 zk/）'}")
+        if vk.exists():
+            print(f"驗證金鑰 SHA-256：{hashlib.sha256(vk.read_bytes()).hexdigest()}")
+        print("電路：zkdata/eco_scope.circom（Groth16／BN254／Poseidon Merkle 512 格）")
+        print("注意：內附金鑰來自單一參與者的示範用 trusted setup，正式使用前請重做（見 zk/README.md）。")
+        return 0 if ok else 1
+    pkg = json.loads(Path(a.file).read_text(encoding="utf-8"))
+    sig = pkg.get("publicSignals") or []
+    pub = pkg.get("public") or {}
+    mask = zkp.mask_words([x["slot"] for x in pkg.get("allowed") or []])
+    checks = {"遮罩與允許清單一致": [str(w) for w in mask] == sig[2:6],
+              "公開的根與證明一致": sig[:2] == [pub.get("rootBefore"), pub.get("rootAfter")]}
+    try:
+        checks["Groth16 證明有效"] = bool(pkg.get("proof")) and zkp.verify(pkg["proof"], sig)
+    except Exception as e:
+        print(f"無法驗證：{e}")
+        return 2
+    print(f"敘述：{pkg.get('statement')}")
+    print(f"變更單：{(pkg.get('eco') or {}).get('id')}；允許變動：{', '.join(str(x['ref']) for x in pkg.get('allowed') or []) or '（無）'}")
+    for k, v in checks.items():
+        print(f"  {'✓' if v else '✗'} {k}")
+    cm = pkg.get("commitments") or {}
+    for side, zh in (("before", "修改前"), ("after", "修改後")):
+        c = cm.get(side) or {}
+        print(f"  {'✓' if c.get('signed') else '—'} {zh}的根{'在觀察者簽章鏈 ' + str(c.get('ref')) if c.get('signed') else '未附簽章鏈位置'}")
+    print("（根與真實設計的綁定，請另外用 sinotary verify 驗證簽章鏈裡的 design_commit 事件。）")
+    return 0 if all(checks.values()) else 1
+
+
+def cmd_usage(a) -> int:
+    from . import budget
+    st = budget.status(policy_mod.load(project_state_dir(Path(a.project).resolve())), a.user)
+    print(f"{st['user']} · {st['day']}")
+    print(f"  雲端：{st['cloud']['tokens']:,} token（{st['cloud']['requests']} 個請求，約 NT${st['cloud']['twd']:,.0f}）")
+    print(f"  地端：{st['onprem']['tokens']:,} token（{st['onprem']['requests']} 個請求，約省下 NT${st['onprem']['saved_twd']:,.0f}）")
+    if st["limit"]:
+        print(f"  今日雲端預算：{st['used']:,}／{st['limit']:,}（{st['fraction']:.0%}）→ {st['state']}；用完時：{st['on_exceed']}")
+    else:
+        print("  沒有設定每日預算（在 policy.json 加 token_budget）")
+    print("  金額依設定檔單價估算，不是帳單。")
+    return 0
+
+
+def cmd_eco(a) -> int:
+    from . import eco
+    st = project_state_dir(Path(a.project).resolve())
+    pol = policy_mod.load(st)
+    cur = eco.current(st)
+    print(f"模式：{eco.mode(pol)}")
+    print(eco.render(cur) if cur else "目前沒有變更單（使用者下指令時才會開）。")
+    if a.table:
+        print("\n決策表（任務類型 → 允許的動作）：")
+        for row in eco.table_from(pol):
+            print(f"  {row['task']}：{'、'.join(eco.ACTIONS[x] for x in row['allow'])}　← {'、'.join(v.strip() for v in row['verbs'][:8])}…")
     return 0
 
 
@@ -407,7 +516,22 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--html", default=None, help="同時輸出內嵌資料的 HTML 儀表板")
     s.add_argument("--pubkey", default=None)
     s.add_argument("--no-llm", action="store_true")
+    s.add_argument("--no-zk", action="store_true", help="不產生零知識證明")
+    s.add_argument("--zk-out", default=None, help="另外輸出給驗證方（客戶）的證明包到這個資料夾")
     s.set_defaults(fn=cmd_bundle)
+
+    s = sub.add_parser("zk", help="零知識證明：檢查環境（info）或驗證一份證明包（verify）")
+    s.add_argument("action", choices=["info", "verify"])
+    s.add_argument("file", nargs="?", default=None, help="verify：證明包（*.zkproof.json）")
+    s.set_defaults(fn=cmd_zk)
+
+    s = sub.add_parser("usage", help="今天的 token 用量與預算")
+    s.add_argument("--user", default=None)
+    s.set_defaults(fn=cmd_usage)
+
+    s = sub.add_parser("eco", help="查看目前的 AI 變更單與決策表")
+    s.add_argument("--table", action="store_true")
+    s.set_defaults(fn=cmd_eco)
 
     a = p.parse_args(argv)
     return a.fn(a)

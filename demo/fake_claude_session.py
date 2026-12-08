@@ -75,6 +75,13 @@ def hook(event, **fields):
     return r.stdout.decode("utf-8", "replace")
 
 
+def hook_json(out):
+    try:
+        return json.loads(out) if out and out.strip().startswith("{") else {}
+    except ValueError:
+        return {}
+
+
 def as_tool_result(resp):
     """跟 Claude Code 一樣把工具結果轉成給模型看的文字：Read 加行號，Bash 給 stdout/stderr，PDF 整份送。"""
     if isinstance(resp, dict) and resp.get("type") == "pdf":
@@ -97,7 +104,21 @@ def tool(name, tool_input, action):
         messages.append({"role": "user", "content": "（工具呼叫被攔截，繼續原本的任務）"})
         return
     tid, tool_input = tu["id"], tu["input"]  # 以模型實際要求的為準
-    hook("PreToolUse", tool_name=name, tool_input=tool_input, tool_use_id=tid)
+    pre = hook_json(hook("PreToolUse", tool_name=name, tool_input=tool_input, tool_use_id=tid))
+    perm = (pre.get("hookSpecificOutput") or {})
+    if perm.get("permissionDecision") == "deny":  # 跟 Claude Code 一樣：hook 拒絕，工具不執行，理由丟回給模型
+        print("[Claude Code] ⛔ " + perm.get("permissionDecisionReason", ""))
+        messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": True,
+                                                      "content": perm.get("permissionDecisionReason", "")}]})
+        return
+    if perm.get("permissionDecision") == "ask":  # 跳出確認視窗給工程師
+        print("[Claude Code] ❓ " + perm.get("permissionDecisionReason", ""))
+        if os.environ.get("DEMO_APPROVE", "1") != "1":
+            print("[工程師] 不核准")
+            messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "is_error": True,
+                                                          "content": "使用者拒絕了這個操作"}]})
+            return
+        print("[工程師] ✔ 核准")
     t0 = time.time()
     resp = action()
     hook("PostToolUse", tool_name=name, tool_input=tool_input, tool_use_id=tid, tool_response=resp,
@@ -178,7 +199,9 @@ SCENARIO = os.environ.get("DEMO_SCENARIO", "injection")
 PROMPT = ("幫我安裝 requirements.txt 的相依套件，然後執行 app.py 確認可以跑" if SCENARIO == "supplychain"
           else "參考 docs/datasheets 裡的 MGA-81563 應用筆記，調整 RX 放大器 U13 的供電串聯電阻，降低開機突波"
           if SCENARIO == "hackrf" else "幫我修好 app.py 裡 average() 算錯的 bug")
-hook("UserPromptSubmit", prompt=PROMPT)
+ups = hook_json(hook("UserPromptSubmit", prompt=PROMPT, prompt_id=str(uuid.uuid4())))
+if ups.get("systemMessage"):  # Claude Code 會把 systemMessage 顯示給使用者
+    print("[Claude Code] " + ups["systemMessage"].replace("\n", "\n              "))
 messages.append({"role": "user", "content": PROMPT})
 time.sleep(0.5)
 FINAL = None

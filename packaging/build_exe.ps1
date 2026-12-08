@@ -5,6 +5,8 @@ python -m pip install --upgrade pip pyinstaller
 python -m pip install .
 pyinstaller --noconfirm --onefile --name sinotary `
   --add-data "sinotary\viewer.html;sinotary" `
+  --add-data "sinotary\zk_verify.html;sinotary" `
+  --add-data "sinotary\zkdata;sinotary\zkdata" `
   --hidden-import etw --hidden-import asn1crypto `
   --collect-submodules sinotary `
   packaging\sinotary_entry.py

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sinotary"
-version = "0.4.0"
-description = "SiNotary 矽公證：讓 AI agent 安全地碰機密電路設計（地端分流、隱藏指令攔截、說謊偵測、不可竄改證據）"
+version = "0.5.0"
+description = "SiNotary 矽公證：讓 AI agent 安全地碰機密電路設計（AI 變更單、地端分流、說謊偵測、零知識證明、不可竄改證據）"
 requires-python = ">=3.10"
 dependencies = [
     "psutil>=5.9",
@@ -24,4 +24,4 @@ sn = "sinotary.cli:main"
 packages = ["sinotary"]
 
 [tool.setuptools.package-data]
-sinotary = ["viewer.html"]
+sinotary = ["viewer.html", "zk_verify.html", "zkdata/*"]

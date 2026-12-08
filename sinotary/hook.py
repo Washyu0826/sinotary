@@ -48,6 +48,55 @@ def _observer_alive(project_dir: str, max_age_s: float) -> bool:
         return False
 
 
+def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
+    if event not in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        return None
+    from . import eco, policy
+    from .paths import project_state_dir
+    st = project_state_dir(project_dir)
+    pol = policy.load(st)
+    mode = eco.mode(pol)
+    if mode == "off":
+        return None
+    log = agent_log_path(project_dir)
+    if event == "UserPromptSubmit":
+        e, how = eco.issue(st, project_dir, str(payload.get("prompt") or ""), pol,
+                           {"session_id": payload.get("session_id"), "prompt_id": payload.get("prompt_id")})
+        if not e:
+            return None
+        if how == "issued":
+            chain.append(log, "EcoIssued", {"eco": e, "mode": mode})
+        else:
+            chain.append(log, "EcoContinued", {"eco_id": e.get("id"), "sha256": e.get("sha256")})
+        text = eco.render(e)
+        return {"systemMessage": text + ("" if mode == "enforce" else "\n（稽核模式：只記錄，不攔截）"),
+                "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext":
+                    "SiNotary 已依使用者這句話開立變更單，之後的工具呼叫都會對照它；超出範圍的修改會被拒絕或送使用者核准。\n" + text}}
+    tid = str(payload.get("tool_use_id") or "")
+    if event == "PreToolUse":
+        e, ops, dec = eco.check_tool(st, payload.get("tool_name"), payload.get("tool_input") or {})
+        if not e or not ops:
+            return None
+        chain.append(log, "EcoDecision", {"eco_id": e.get("id"), "tool_use_id": tid, "tool": payload.get("tool_name"),
+                                          "decision": dec["decision"], "enforced": mode == "enforce",
+                                          "ops": [{k: o.get(k) for k in ("kind", "what", "ref")} for o in ops][:20],
+                                          "violations": dec.get("violations"), "requests": dec.get("requests"),
+                                          "confirm": bool(dec.get("confirm")), "reason": dec.get("reason")})
+        if mode != "enforce" or dec["decision"] == "allow":
+            return None
+        if dec["decision"] == "ask":
+            eco.note_pending(st, tid, dec)
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": dec["decision"],
+                                       "permissionDecisionReason": "SiNotary：" + dec["reason"]}}
+    res = eco.resolve_pending(st, tid)  # PostToolUse：工具真的執行了 = 工程師按了核准
+    if res:
+        if res["confirmed"]:
+            chain.append(log, "EcoConfirmed", {"eco_id": res["eco_id"], "tool_use_id": tid})
+        for am in res["amended"]:
+            chain.append(log, "EcoAmended", {"eco_id": res["eco_id"], **am})
+    return None
+
+
 def build_record(payload: dict) -> dict:
     data = {k: payload[k] for k in KEEP_FIELDS if k in payload}
     ti = payload.get("tool_input") or {}
@@ -86,6 +135,22 @@ def main() -> int:
                 return 2
 
         chain.append(agent_log_path(project_dir), event, build_record(payload))
+
+        # AI 變更單：下指令時開單；每個工具呼叫對照變更單；工程師核准後追加
+        out = _eco(event, project_dir, payload)
+        if event == "UserPromptSubmit":  # 雲端 token 預算：到 80% 提醒、用完時說明之後會怎麼處理
+            try:
+                from . import budget, policy
+                from .paths import project_state_dir
+                msg = budget.message(budget.status(policy.load(project_state_dir(project_dir))))
+                if msg:
+                    out = out or {}
+                    out["systemMessage"] = (out.get("systemMessage", "") + "\n" + msg).strip()
+            except Exception:
+                pass
+        if out:
+            sys.stdout.write(json.dumps(out, ensure_ascii=False))
+            sys.stdout.flush()
 
         # 當場質問：AI 要結束這一輪時，比對它的回報和電路實際變更；同一輪只問一次
         if event == "Stop" and cfg.get("claim_challenge", True) and not payload.get("stop_hook_active"):
