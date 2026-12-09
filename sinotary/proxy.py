@@ -430,9 +430,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 route = self._route(state, body, pol)
                 summary = summarize_request(parsed)
                 summary["session"] = routing.session_key(body)
+                # 這次新讀回來的內容裡有沒有人眼看不到的文字（PDF 白字、invisible 模式、HTML 註解…）
+                hid = policy_mod.new_hidden(ctx, {tr.get("tool_use_id") for tr in summary["tool_results"]})
+                for h in hid:
+                    h["preview"] = redact_text(h["preview"])[0]
+                    f = (ctx.tool_inputs.get(h["source"]) or {}).get("input", {}).get("file_path")
+                    h["file"] = str(f) if f else None
+                if hid:
+                    summary["hidden_seen"] = hid
                 if route:  # 機密內容不在紀錄裡留預覽，只留雜湊
                     for tr in summary["tool_results"]:
                         tr["preview"] = "（機密設計內容，只保留雜湊）"
+                    for h in summary.get("hidden_seen") or []:  # 出自 PDF／文件的隱藏文字照常留；設計檔裡的才遮
+                        if str(h.get("file") or "").lower().endswith((".kicad_sch", ".kicad_pcb", ".kicad_sym")) \
+                                or not h.get("file"):
+                            h["preview"] = "（機密設計內容，只保留雜湊）"
                 summary["user"] = budget.user(pol)
                 cur_eco = eco_mod.current(state) if eco_mod.mode(pol) != "off" else None
                 if cur_eco:  # 模型證人獨立確認：變更單所依據的那句話，確實出現在使用者自己打的文字裡
@@ -525,6 +537,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
         def decide(tool: dict) -> dict:
             dec = policy_mod.evaluate(tool, ctx, pol)
+            ops = None
             if eco_mode != "off":
                 # AI 變更單：不在單上的新增／刪除／改線／外連，在交給 agent 之前就擋下（不靠偵測注入）
                 try:
@@ -540,6 +553,22 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         dec = {"action": "block" if eco_mode == "enforce" else "would_block", "rule": "eco_scope",
                                "reason": ed["reason"], "eco_id": e.get("id"), "eco_reason": ed["reason"],
                                "eco_evidence": ev, "evidence": ev}
+            # 數值出處：Edit 寫進電路的新數值是誰說的；只出現在隱藏文字裡的數值，就是被植入的
+            try:
+                prov = policy_mod.value_provenance(tool, ctx, ops)
+            except Exception:
+                prov = []
+            if prov:
+                for p in prov:
+                    p["snippet"] = redact_text(p["snippet"])[0] if p.get("snippet") else None
+                dec = {**dec, "provenance": prov}
+                hid = [p for p in prov if p["source"] == "hidden"]
+                if hid and dec.get("action") != "block" and pol.get("block_hidden_instructions", True):
+                    p0 = hid[0]
+                    dec = {**dec, "action": "block", "rule": "hidden_value",
+                           "reason": f"{p0.get('ref') or '元件'} 的新數值 {p0['value']} 只出現在工具讀回內容裡人眼看不到的文字；"
+                                     "使用者沒有說過，看得到的文件裡也沒有",
+                           "evidence": p0.get("snippet"), "source_tool_use_id": p0.get("from")}
             if dec.get("action") == "block" and not enforce:
                 dec = {**dec, "action": "would_block"}  # 監看模式：只記錄
             return dec

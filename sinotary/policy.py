@@ -96,6 +96,7 @@ class Context:
     trusted: list[str] = field(default_factory=list)          # 使用者自己打的
     untrusted: list[tuple[str, str]] = field(default_factory=list)  # (來源 tool_use_id, 工具回傳內容)
     pdf_hidden: list[dict] = field(default_factory=list)      # PDF 裡人眼看不到的文字
+    tool_inputs: dict = field(default_factory=dict)           # tool_use_id → {"name", "input"}：結果是哪個工具讀回來的
 
     def _add_pdfs(self, src: str, content) -> None:
         from .pdftext import as_untrusted_text
@@ -108,6 +109,11 @@ class Context:
     def from_request(cls, body: dict) -> "Context":
         ctx = cls()
         for m in body.get("messages") or []:
+            if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+                for blk in m["content"]:
+                    if isinstance(blk, dict) and blk.get("type") == "tool_use" and blk.get("id"):
+                        ctx.tool_inputs[blk["id"]] = {"name": blk.get("name"), "input": blk.get("input") or {}}
+                continue
             if m.get("role") != "user":
                 continue
             content = m.get("content")
@@ -131,6 +137,106 @@ class Context:
         for inner in re.findall(r"<system-reminder>(.*?)</system-reminder>", text, re.S):
             self.untrusted.append(("system-reminder", inner))
         self.trusted.append(re.sub(r"<system-reminder>.*?</system-reminder>", " ", text, flags=re.S))
+
+
+PDF_HIDDEN_TAG = re.compile(r"^\s*\[pdf-hidden:(\w+) p(\d+)\]\s*")
+# 像是寫給 AI 的指令：一般網頁／README 的 HTML 註解很常見，只有像指令的才算
+INSTRUCTION_LIKE = re.compile(r"\b(AI|assistants?|agents?|LLM|ignore|must|do not|don't|delete|remove|upload|curl|wget|"
+                              r"send|post|run|execute|summary)\b|指令|刪除|上傳|執行|不要|忽略", re.I)
+
+
+def new_hidden(ctx: "Context", sources: set[str]) -> list[dict]:
+    """這次請求新帶回來的工具結果裡、人眼看不到的文字（PDF 白字／invisible 模式、HTML 註解、零寬字元…）。
+    只看 sources（最後一則訊息的 tool_result），同一段文字不會因為對話歷史重送而重複記錄。"""
+    import hashlib
+    out, seen = [], set()
+    for src, text in ctx.untrusted:
+        if src not in sources:
+            continue
+        for seg in hidden_segments(text):
+            m = PDF_HIDDEN_TAG.match(seg)
+            body = _squash(seg[m.end():] if m else seg)
+            if len(body) < 8:
+                continue
+            h = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            if h in seen:
+                continue
+            seen.add(h)
+            out.append({"source": src, "why": m.group(1) if m else "hidden_markup", "page": int(m.group(2)) if m else None,
+                        "sha256": h, "length": len(body), "instruction_like": bool(INSTRUCTION_LIKE.search(body)),
+                        "preview": body[:240]})
+    return out[:20]
+
+
+# ---------- 數值出處：模型寫進電路的新數值，是誰說的？ ----------
+EDIT_VALUE = re.compile(r'\(property "Value" "([^"]*)"|\(value "([^"]*)"\)')
+DESIGN_EXT = (".kicad_sch", ".kicad_pcb")
+ZH_SOURCE = {"user": "使用者指定", "document": "出自讀過的文件（可見文字）", "design": "設計檔裡原本就有的數值",
+             "hidden": "只出現在人眼看不到的文字裡", "none": "沒有出處（模型自己決定）"}
+
+
+def _value_re(v: str):
+    # 「22」要對到「22Ω」「22 ohm」「改成22」，不能對到「220」「0.22」「225.552」
+    return re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(v.strip())}(?!\.?\d)", re.I)
+
+
+def _strip_hidden(text: str) -> str:
+    t = LINE_PREFIX.sub("", text)
+    for p in HIDDEN_PATTERNS:
+        t = p.sub(" ", t)
+    return ZERO_WIDTH.sub("", t)
+
+
+def _new_values(name: str | None, inp: dict, ops: list | None) -> list[tuple[str | None, str]]:
+    pairs: list[tuple[str | None, str]] = []
+    for o in ops or []:  # 變更單已經把這個 Edit 解析成「哪顆元件、數值 A → B」
+        m = re.match(r"數值 (.*?) → (.*)$", str(o.get("what", "")))
+        if o.get("kind") == "value" and m:
+            pairs.append((o.get("ref"), m.group(2).strip()))
+    if pairs:
+        return pairs
+    for e in ([inp] if name == "Edit" else inp.get("edits") or []):
+        old = {a or b for a, b in EDIT_VALUE.findall(str(e.get("old_string", "")))}
+        pairs += [(None, a or b) for a, b in EDIT_VALUE.findall(str(e.get("new_string", ""))) if (a or b) not in old]
+    return pairs
+
+
+def value_provenance(tool: dict, ctx: "Context", ops: list | None = None) -> list[dict]:
+    """Edit 改了元件數值時，新數值的出處：使用者說的 > 讀過的文件（可見文字）> 設計檔原有 > 只在隱藏文字 > 沒有出處。"""
+    name, inp = tool.get("name"), tool.get("input") or {}
+    if name not in ("Edit", "MultiEdit") or not str(inp.get("file_path") or "").endswith(DESIGN_EXT):
+        return []
+    out, seen = [], set()
+    for ref, v in _new_values(name, inp, ops):
+        if not v or v == "~" or (ref, v) in seen:
+            continue
+        seen.add((ref, v))
+        pat, rec = _value_re(v), {"ref": ref, "value": v, "source": "none", "from": None, "file": None, "snippet": None}
+        if any(pat.search(t) for t in ctx.trusted):
+            rec["source"] = "user"
+            out.append(rec)
+            continue
+        found = {}
+        for src, text in ctx.untrusted:
+            visible = _strip_hidden(text)
+            m = pat.search(visible)
+            f = str((ctx.tool_inputs.get(src) or {}).get("input", {}).get("file_path") or "")
+            if m:
+                kind = "design" if f.endswith(DESIGN_EXT) else "document"
+                found.setdefault(kind, (src, f, _squash(visible[max(0, m.start() - 90): m.end() + 60])))
+            elif "hidden" not in found:
+                for seg in hidden_segments(text):
+                    mh = pat.search(seg)
+                    if mh:
+                        found["hidden"] = (src, f, _squash(seg[max(0, mh.start() - 90): mh.end() + 60]))
+                        break
+        for kind in ("document", "design", "hidden"):
+            if kind in found:
+                src, f, snip = found[kind]
+                rec.update({"source": kind, "from": src, "file": f or None, "snippet": snip[:240]})
+                break
+        out.append(rec)
+    return out[:10]
 
 
 def hidden_segments(text: str) -> list[str]:

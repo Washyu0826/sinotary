@@ -28,7 +28,7 @@ def collect(agent: list[dict]) -> list[dict]:
         d, k = r.get("data") or {}, r.get("kind")
         if k == "EcoIssued":
             e = json.loads(json.dumps(d["eco"]))
-            e["_ref"], e["_mode"], e["_decisions"] = f"A{r['seq']}", d.get("mode"), []
+            e["_ref"], e["_mode"], e["_decisions"], e["_ts"] = f"A{r['seq']}", d.get("mode"), [], r.get("ts")
             e["amendments"], e["confirmed"] = [], False
             ecos[e["id"]] = e
             order.append(e["id"])
@@ -77,7 +77,7 @@ def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict],
                 "decisions": [d for d in e["_decisions"] if d.get("decision") != "deny" or d.get("enforced")
                               or not blocked.get(e["id"])] + blocked.get(e["id"], []),
                 "confirm_ref": e.get("_confirm_ref"), "prompt_seen_by_model_witness": seen.get(e["id"]),
-                "text": eco_mod.render(e)}
+                "text": eco_mod.render(e), "issued_ts": e.get("_ts")}
         before = zkcommit.snapshot_dir(state_dir, e["snapshot"]) if e.get("snapshot") else None
         nxt = ecos[i + 1] if i + 1 < len(ecos) else None
         after = zkcommit.snapshot_dir(state_dir, nxt["snapshot"]) if nxt and nxt.get("snapshot") else project_dir
@@ -87,6 +87,7 @@ def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict],
             continue
         diff = schdiff.design_diff(before, after)
         item["settle"] = eco_mod.settle(e, diff)
+        item["components"] = diff["components"]  # 這一句指令期間的元件變更：拿來和這一輪的 AI 回報比對
         # ---- 零知識證明 ----
         if not zk:  # 即時儀表板：Poseidon 承諾要好幾秒，跳過
             item["zk"] = None

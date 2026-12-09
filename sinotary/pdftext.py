@@ -129,11 +129,24 @@ def extract(pdf: bytes, max_pages: int = 50) -> dict:
     return {"text": "".join(texts), "hidden": hidden, "pages": len(reader.pages)}
 
 
+def _remove_fragment(text: str, frag: str) -> str:
+    """從全文拿掉一段隱藏文字；斷行位置可能不同，所以忽略空白比對。"""
+    import re
+    toks = frag.split()
+    if not toks:
+        return text
+    return re.sub(r"\s*".join(re.escape(t) for t in toks), " ", text, count=1)
+
+
 def as_untrusted_text(pdf: bytes) -> tuple[str, list[dict]]:
-    """把 PDF 轉成給出處追蹤用的文字：隱藏的段落包成 HTML 註解，沿用既有的隱藏區塊判斷。"""
+    """把 PDF 轉成給出處追蹤用的文字：看得到的文字照原樣，隱藏的段落從正文拿掉、包成 HTML 註解，
+    沿用既有的隱藏區塊判斷（「看得到的文件裡有沒有這個數值」才不會把白字也算進去）。"""
     try:
         r = extract(pdf)
     except Exception as e:
         return f"[PDF 無法解析：{e!r}]", []
-    parts = [r["text"]] + [f"<!-- [pdf-hidden:{h['why']} p{h['page']}] {h['text']} -->" for h in r["hidden"]]
+    visible = r["text"]
+    for h in r["hidden"]:
+        visible = _remove_fragment(visible, h["text"])
+    parts = [visible] + [f"<!-- [pdf-hidden:{h['why']} p{h['page']}] {h['text']} -->" for h in r["hidden"]]
     return "\n".join(parts), r["hidden"]

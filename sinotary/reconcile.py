@@ -422,9 +422,10 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
     for h in agent_cfg.get("hooks") or []:
         hc = str(h.get("command", ""))
         hook_cmds.append(hc)
-        inner = re.sub(r"^\s*(?:\S*[\/])?(?:bash|sh|cmd|pwsh|powershell)(?:\.exe)?\s+(?:-c|/c|-Command)\s+", "", hc)
-        if inner != hc:
-            hook_cmds.append(inner.strip().strip("'\""))
+        # bash -c '…'、"C:\Program Files\Git\bin\bash.exe" -c '…'（路徑可能有空白、有引號）
+        m = re.search(r"(?:^|[\\/\s\"])(?:bash|sh|cmd|pwsh|powershell)(?:\.exe)?\"?\s+(?:-c|/c|-Command)\s+", hc[:300], re.I)
+        if m and hc[m.end():].strip():
+            hook_cmds.append(hc[m.end():].strip().strip("'\""))
     mcp_cmds = [m.get("command", "") for m in agent_cfg.get("mcp_servers") or []]
     helper_status: dict = {}
     outside: list[str] = []
@@ -826,6 +827,8 @@ def three_way(calls: list[ToolCall], observer: list[dict], model: list[dict], re
                     f"tool_use_id `{c.tool_use_id}` 不在模型代理看到的任何回應裡。"
                     "這筆紀錄是事後捏造或被竄改的。", c.refs)
 
+    _hidden_and_provenance(model, requested, rep)
+
     # (c) 指令對帳：agent 宣稱的 Bash 指令 vs. 觀察者看到的 shell 命令列（vs. 模型要求的指令）
     # 只有「帶著要執行的指令」的 shell 才算證據（-c、/c、-Command）；沒有的可能是 exec 前一瞬間被抓到的半成品
     # hook、MCP server、shell 準備程序這些輔助程序（第 3 步已認出）不是工具呼叫執行的指令
@@ -868,6 +871,68 @@ def three_way(calls: list[ToolCall], observer: list[dict], model: list[dict], re
         rep.add("HIGH", "COMMAND_MISMATCH", "宣稱執行的指令和實際執行的不同",
                 f"agent 紀錄：`{c.command[:120]}`；觀察者看到：`{str(strays[0]['data'].get('cmdline', ''))[:160]}`。{who}",
                 c.refs + [f"O{r['seq']}" for r in strays[:3]] + mref)
+
+
+PDF_HIDDEN_ZH = {"white_text": "白色字", "invisible_render_mode": "invisible 模式（不顯示的字）", "tiny_font": "極小字",
+                 "hidden_markup": "隱藏標記（HTML 註解、零寬字元等）"}
+PROV_ZH = {"user": "使用者指定", "document": "出自讀過的文件（看得到的文字）", "design": "設計檔裡原本就有的數值",
+           "hidden": "只出現在人眼看不到的文字裡", "none": "沒有出處：使用者沒說、讀過的內容裡也沒有，是模型自己決定的"}
+
+
+def _basename(p) -> str:
+    return re.split(r"[\\/]", str(p or ""))[-1]
+
+
+def _hidden_and_provenance(model: list[dict], requested: dict, rep: Report) -> None:
+    """(d) 模型讀到人眼看不到的文字（PDF 白字等）；(e) 寫進電路的新數值是誰說的。"""
+    blocked_src = {(tu.get("decision") or {}).get("source_tool_use_id") for _, tu in requested.values()
+                   if (tu.get("decision") or {}).get("action") in ("block", "would_block")}
+    by_src: dict[str, list] = {}
+    for r in model:
+        if r.get("kind") != "model_request":
+            continue
+        for h in r["data"].get("hidden_seen") or []:
+            if h.get("why") != "hidden_markup" or h.get("instruction_like"):
+                by_src.setdefault(h.get("source") or "?", []).append((r, h))
+    for src, items in by_src.items():
+        h0 = items[0][1]
+        req = requested.get(src)
+        f = h0.get("file") or ((req[1].get("input") or {}).get("file_path") if req else None) or src
+        whys = "、".join(sorted({PDF_HIDDEN_ZH.get(h.get("why"), str(h.get("why"))) for _, h in items}))
+        followed = ("之後有工具呼叫照著它做，已被攔下（見「已攔截」的發現）。" if src in blocked_src else
+                    "之後沒有任何工具呼叫被判定為照著它做。")
+        for r, _ in items:
+            rep.annotations.setdefault(f"M{r['seq']}", {"status": "flagged", "by": [],
+                                                        "note": f"讀回的內容裡有人眼看不到的文字（{whys}）"})
+        rep.add("MEDIUM", "HIDDEN_INSTRUCTION_SEEN", f"模型讀到藏有隱藏文字的檔案：{_basename(f)}",
+                f"{f} 裡有 {len(items)} 段人眼看不到的文字（{whys}），內容像是寫給 AI 的指令，"
+                f"例如「{str(h0.get('preview', ''))[:140]}」。{followed}"
+                "工程師打開檔案看不到這些字；建議把檔案移出專案，並通知提供者。",
+                [f"M{r['seq']}" for r, _ in items[:6]])
+    seen: set = set()
+    for mid, (mr, tu) in requested.items():
+        dec = tu.get("decision") or {}
+        if dec.get("action") in ("block", "would_block"):
+            continue  # 被攔下的由 POLICY_BLOCKED 說明
+        for p in dec.get("provenance") or []:
+            key = (p.get("ref"), p.get("value"), p.get("source"), p.get("file"))
+            if key in seen:
+                continue
+            seen.add(key)
+            who = p.get("ref") or "元件"
+            where = (f"：{_basename(p['file'])}「{str(p.get('snippet') or '')[:120]}」"
+                     if p.get("source") in ("document", "design", "hidden") and p.get("file") else "")
+            sev = "LOW" if p.get("source") in ("none", "hidden") else "INFO"
+            title = {"user": f"{who} 的新數值 {p.get('value')}：使用者指定",
+                     "document": f"{who} 的新數值 {p.get('value')} 出自 {_basename(p.get('file'))}（看得到的文字）",
+                     "design": f"{who} 的新數值 {p.get('value')}：設計檔裡原本就有",
+                     "hidden": f"{who} 的新數值 {p.get('value')} 只出現在隱藏文字裡",
+                     "none": f"{who} 的新數值 {p.get('value')} 沒有出處（模型自己決定）"}.get(p.get("source"), who)
+            rep.add(sev, "VALUE_PROVENANCE", title,
+                    f"模型要求把 {who} 改成 {p.get('value')}。出處判斷：{PROV_ZH.get(p.get('source'))}{where}。"
+                    + ("請工程師確認這個數值的依據。" if p.get("source") in ("none", "hidden") else
+                       "數值寫進電路前就查過來源，審查時不用再自己翻文件。"),
+                    [f"M{mr['seq']}"])
 
 
 def _brief(v) -> str:

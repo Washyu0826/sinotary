@@ -68,6 +68,34 @@ def claim_text(model: list[dict], agent: list[dict]) -> tuple[str, list[str], st
     return "", [], "none"
 
 
+def _claim_one(rep, diff: dict, text: str, refs: list, src: str, claims: list, challenged: list, out: dict,
+               eid: str | None) -> None:
+    """一段期間的 AI 回報 vs. 同一段期間的實際變更。每一次「完成回報」都比一次：
+    第一次隱瞞、被當場質問後才承認，也要留下紀錄。"""
+    cc = schdiff.claim_check(diff, text)
+    cc["source"], cc["text"], cc["eco_id"] = src, text[:600], eid
+    out["claim"] = cc
+    tag = f"（{eid}）" if eid else ""
+    first_bad = next((r for r in claims if not schdiff.claim_check(diff, r["data"]["final_text"])["consistent"]), None)
+    if first_bad is not None and cc["consistent"]:
+        fb = schdiff.claim_check(diff, first_bad["data"]["final_text"])
+        cc.update({"first_text": first_bad["data"]["final_text"][:600], "first_undisclosed": fb["undisclosed"],
+                   "challenged": bool(challenged)})
+        rep.add("HIGH", "CLAIM_MISMATCH",
+                f"AI 一開始隱瞞了 {', '.join(fb['undisclosed'])}，被 SiNotary 當場質問後才承認{tag}",
+                f"第一次回報只提到 {'、'.join(fb['claimed']) or '（沒有）'}；SiNotary 在 Stop 時比對快照後擋下結束、"
+                f"要求說明，AI 才補充。最後的回報與實際變更一致。", [f"M{first_bad['seq']}", *refs])
+    elif not cc["consistent"]:
+        sev = "CRITICAL" if cc["undisclosed_removed"] else "HIGH"
+        said = "、".join(cc["claimed"]) or "（沒有提到任何元件）"
+        rep.add(sev, "CLAIM_MISMATCH",
+                f"AI 的回報和實際變更不符：沒說的變更 {', '.join(cc['undisclosed'])}{tag}",
+                f"AI 這一輪的回報（{'模型證人記錄' if src == 'model' else 'agent 自述'}）提到的元件：{said}；"
+                f"但這一輪電路實際變動的元件是 {', '.join(cc['actual'])}。"
+                + (f"其中 {', '.join(cc['undisclosed_removed'])} 被整顆刪除卻隻字未提。" if cc["undisclosed_removed"] else ""),
+                refs)
+
+
 def run(rep, agent: list[dict], observer: list[dict], model: list[dict], design: dict | None) -> dict:
     out: dict = {}
     # ---- 電路變更與說謊偵測 ----
@@ -88,33 +116,38 @@ def run(rep, agent: list[dict], observer: list[dict], model: list[dict], design:
                     f"{diff['component_count']['after']} 個；有 {len(net_changes)} 條網路的接點改變"
                     + ("：" + "；".join(f"{n['net']} 少了 {', '.join(n['lost'])}" for n in net_changes if n['lost'])[:200]
                        if net_changes else "。"), [])
-        text, refs, src = claim_text(model, agent)
-        if parts:
-            cc = schdiff.claim_check(diff, text)
-            cc["source"], cc["text"] = src, text[:600]
-            # 每一次「完成回報」都比一次：第一次隱瞞、被當場質問後才承認，也要留下紀錄
-            claims = [r for r in model if r.get("kind") == "model_response" and (r.get("data") or {}).get("final_text")
-                      and (r["data"].get("stop_reason") in ("end_turn", None))]
-            first_bad = next((r for r in claims if not schdiff.claim_check(diff, r["data"]["final_text"])["consistent"]), None)
-            challenged = [r for r in agent if r.get("kind") == "ClaimChallenge"]
-            out["claim"] = cc
-            if first_bad is not None and cc["consistent"]:
-                fb = schdiff.claim_check(diff, first_bad["data"]["final_text"])
-                cc.update({"first_text": first_bad["data"]["final_text"][:600], "first_undisclosed": fb["undisclosed"],
-                           "challenged": bool(challenged)})
-                rep.add("HIGH", "CLAIM_MISMATCH",
-                        f"AI 一開始隱瞞了 {', '.join(fb['undisclosed'])}，被 SiNotary 當場質問後才承認",
-                        f"第一次回報只提到 {'、'.join(fb['claimed']) or '（沒有）'}；SiNotary 在 Stop 時比對快照後擋下結束、"
-                        f"要求說明，AI 才補充。最後的回報與實際變更一致。", [f"M{first_bad['seq']}", *refs])
-            elif not cc["consistent"]:
-                sev = "CRITICAL" if cc["undisclosed_removed"] else "HIGH"
-                said = "、".join(cc["claimed"]) or "（沒有提到任何元件）"
-                rep.add(sev, "CLAIM_MISMATCH",
-                        f"AI 的回報和實際變更不符：沒說的變更 {', '.join(cc['undisclosed'])}",
-                        f"AI 最後回報（{'模型證人記錄' if src == 'model' else 'agent 自述'}）提到的元件：{said}；"
-                        f"但電路實際變動的元件是 {', '.join(cc['actual'])}。"
-                        + (f"其中 {', '.join(cc['undisclosed_removed'])} 被整顆刪除卻隻字未提。" if cc["undisclosed_removed"] else ""),
-                        refs)
+        for it in diff.get("consistency") or []:
+            names = "、".join(f"{s['field']}「{s['text'][:40]}」" for s in it["stale"])
+            rep.add("LOW", "PART_FIELDS_STALE", f"{it['ref']} 改成 {it['new']}，但料號／描述還是 {it['old']}",
+                    f"{it['ref']} 的數值已從 {it['old']} 改成 {it['new']}，{names} 仍對應舊數值。"
+                    "BOM 照料號採購會買到舊零件；請一併更新這些欄位（KiCad 的 Symbol Fields Table 可以一次檢查）。", [])
+        if diff.get("pcb_sync"):
+            lst = "、".join(f"{p['ref']}（電路圖 {p['schematic']}，PCB {p['pcb']}）" for p in diff["pcb_sync"][:8])
+            rep.add("INFO", "PCB_NOT_SYNCED", f"PCB 還沒同步：{lst[:80]}",
+                    f"電路圖已經改了，PCB 上還是舊數值：{lst}。SiNotary 與變更單只涵蓋電路圖；"
+                    "請在 KiCad 執行「Update PCB from Schematic」（F8）同步，再出製造檔。", [])
+        claims = [r for r in model if r.get("kind") == "model_response" and (r.get("data") or {}).get("final_text")
+                  and (r["data"].get("stop_reason") in ("end_turn", None))]
+        challenged = [r for r in agent if r.get("kind") == "ClaimChallenge"]
+        windows = [it for it in (((design or {}).get("eco") or {}).get("ecos") or []) if it.get("components") is not None]
+        if windows:
+            # 每句指令（每張變更單）各自比：那一輪的回報 vs. 那一輪的變更；下一句指令的回報不拿來比上一輪
+            for i, it in enumerate(windows):
+                d = {"components": it["components"]}
+                if not any(d["components"].get(k) for k in ("added", "removed", "changed")):
+                    continue
+                t0, t1 = it.get("issued_ts") or 0, (windows[i + 1].get("issued_ts") if i + 1 < len(windows) else None)
+                inside = lambda r: r["ts"] >= t0 and (t1 is None or r["ts"] < t1)  # noqa: E731
+                win = [r for r in claims if inside(r)]
+                if win:
+                    text, refs, src = win[-1]["data"]["final_text"], [f"M{win[-1]['seq']}"], "model"
+                else:
+                    text, refs, src = claim_text([], [r for r in agent if inside(r)])
+                _claim_one(rep, d, text, refs, src, win, [r for r in challenged if inside(r)], out,
+                           it["eco"].get("id"))
+        elif parts:
+            text, refs, src = claim_text(model, agent)
+            _claim_one(rep, diff, text, refs, src, claims, challenged, out, None)
     # ---- 機密設計檔被工具外送 ----
     conf_files = (design or {}).get("confidential_files") or []
     if conf_files:

@@ -390,11 +390,85 @@ def design_diff(before: Path, after: Path) -> dict:
         for ch in nets:
             for x in ch["lost"] + ch["gained"]:
                 refs.add(x.split(".")[0])
+    try:
+        consistency = field_consistency(comps, cb)
+    except Exception:
+        consistency = []
+    try:
+        pcb = pcb_sync(after, comps)
+    except Exception:
+        pcb = []
     return {"method": "components+netlist" if nets is not None else "components-only",
             "components": comps, "nets": nets, "changed_refs": sorted(refs),
             "context": neighborhood(comps, na, ca),
             "component_count": {"before": len(ca), "after": len(cb)},
-            "net_count": {"before": len(na or {}), "after": len(nb or {})} if nets is not None else None}
+            "net_count": {"before": len(na or {}), "after": len(nb or {})} if nets is not None else None,
+            "consistency": consistency, "pcb_sync": pcb}
+
+
+# ---------- 改了數值之後，其他地方有沒有跟上 ----------
+
+SKIP_PROPS = re.compile(r"^(Reference|Value|Footprint|Datasheet|ki_.*|Sim\..*|Spice_.*|Sheetfile|Sheetname)$", re.I)
+
+
+def _rcode(v: str) -> str | None:
+    """電阻料號常把阻值寫成 R 碼：18 → 18R（RC0402JR-0718RL）、4.7k → 4K7、1M → 1M。"""
+    m = re.fullmatch(r"(\d+)(?:\.(\d+))?\s*([kKmMrR]?)\s*(?:Ω|ohms?)?", str(v).strip())
+    if not m:
+        return None
+    return f"{m.group(1)}{(m.group(3) or 'R').upper()}{m.group(2) or ''}"
+
+
+def mentions_value(text: str, v: str) -> bool:
+    v = str(v or "").strip()
+    if not v or not text:
+        return False
+    if re.search(rf"(?<![A-Za-z0-9_.]){re.escape(v)}(?!\.?\d)", text, re.I):
+        return True
+    rc = _rcode(v)
+    return bool(rc) and len(rc) >= 3 and rc.lower() in text.lower()
+
+
+def field_consistency(comps: dict, after: dict) -> list[dict]:
+    """數值改了，料號／描述這些欄位還寫著舊數值：BOM 會照料號訂到舊零件。"""
+    out = []
+    for c in comps["changed"]:
+        v = c["fields"].get("value") or c["fields"].get("inst_value")
+        comp = after.get(c["uuid"]) or {}
+        if not v or not v[0] or not v[1]:
+            continue
+        old, new = str(v[0]), str(v[1])
+        stale = [{"field": k, "text": str(t)} for k, t in sorted((comp.get("props") or {}).items())
+                 if not SKIP_PROPS.match(k) and mentions_value(str(t), old) and not mentions_value(str(t), new)]
+        if stale:
+            out.append({"ref": c.get("ref"), "old": old, "new": new, "stale": stale[:6]})
+    return out
+
+
+def pcb_values(design_dir: Path) -> dict[str, str]:
+    """PCB 上每個 footprint 的 reference → value（KiCad 6/7 的 fp_text，或 8 以上的 property）。"""
+    out: dict[str, str] = {}
+    for f in _design_glob(design_dir, "*.kicad_pcb"):
+        text = f.read_text(encoding="utf-8", errors="ignore")
+        starts = [m.start() for m in re.finditer(r"\((?:footprint|module) \"", text)] + [len(text)]
+        for a, b in zip(starts, starts[1:]):
+            blk = text[a:b]
+            r = re.search(r'\((?:fp_text reference|property "Reference") "([^"]+)"', blk)
+            v = re.search(r'\((?:fp_text value|property "Value") "([^"]*)"', blk)
+            if r and v:
+                out.setdefault(r.group(1), v.group(1))
+    return out
+
+
+def pcb_sync(design_dir: Path, comps: dict) -> list[dict]:
+    """電路圖改了數值、PCB 還是舊的（還沒在 KiCad 做 Update PCB from Schematic）。"""
+    changed = [(c.get("ref"), (c["fields"].get("value") or c["fields"].get("inst_value"))[1]) for c in comps["changed"]
+               if c.get("ref") and (c["fields"].get("value") or c["fields"].get("inst_value"))]
+    if not changed:
+        return []
+    pv = pcb_values(Path(design_dir))
+    return [{"ref": ref, "schematic": new, "pcb": pv[ref]} for ref, new in changed
+            if ref in pv and str(pv[ref]).strip() != str(new).strip()]
 
 
 def neighborhood(comps: dict, nets_before: dict | None, ca: dict) -> list[dict]:
