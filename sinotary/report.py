@@ -5,22 +5,28 @@
 - 報告的每一句都必須引用事件 ID（M／A／O／F），引用不存在的 ID 或沒有引用的句子會被丟掉並計數。
 - 沒設定或呼叫失敗就用規則模板產生，報告永遠產得出來。
 
-AW_LLM_PROVIDER 選擇產生報告的模型（預設：找得到 codex 指令就用 codex，否則用模板）：
-  codex   用 Codex CLI（`codex exec`，沿用你 codex login 的帳號；唯讀沙箱、不存 session、強制 JSON Schema）
-          AW_LLM_MODEL 可指定模型（傳給 -m）
-  openai  用 OpenAI Responses API（AW_LLM_API_KEY 或 OPENAI_API_KEY；AW_LLM_MODEL 預設 gpt-5-codex）
-  chat    任何 OpenAI 相容的 /chat/completions 端點（本機 Ollama、vLLM…）：AW_LLM_BASE_URL、AW_LLM_MODEL
-  none    只用規則模板
+AW_LLM_PROVIDER 選擇產生報告敘述的模型。預設 none：只用規則模板。
+報告的事件摘要含使用者指令、Edit 前後的原文、元件、數值與檔名，不能在使用者沒說的情況下送出公司，
+所以要用模型必須明確設定：
+  chat    任何 OpenAI 相容的 /chat/completions 端點（本機 Ollama、vLLM、地端伺服器…）：AW_LLM_BASE_URL、AW_LLM_MODEL
+          （只設 AW_LLM_BASE_URL 也會選這個）
+  codex   Codex CLI（`codex exec`，沿用 codex login 的帳號；唯讀沙箱、不存 session、強制 JSON Schema）；AW_LLM_MODEL 傳給 -m
+  openai  OpenAI Responses API（AW_LLM_API_KEY 或 OPENAI_API_KEY；AW_LLM_MODEL 預設 gpt-5-codex）
+  none    只用規則模板（預設）
+codex、openai，以及指向公司外主機的 chat 都算「送出公司」：這次工作階段只要碰過機密設計
+（內容指紋命中而分流、因沒有地端被拒絕、或有外送嘗試），就一律改用規則模板，並在報告記下原因。
 """
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 import urllib.request
 
 SYSTEM_PROMPT = """你是資安鑑識調查員，負責調查一次 AI coding agent 的執行紀錄。
@@ -125,13 +131,50 @@ def _extract_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
+EXTERNAL_PROVIDERS = ("codex", "openai")
+# 這些發現代表工作階段碰過機密設計（內容指紋命中）
+CONFIDENTIAL_FINDINGS = {"MODEL_ROUTED", "ROUTE_LEAK", "ROUTE_BYPASS", "ROUTE_REFUSED", "CONFIDENTIAL_EXFIL"}
+
+
 def provider() -> str:
+    """只有明確設定才用模型；找得到 codex 指令不算同意把報告內容送出去。"""
     p = (os.environ.get("AW_LLM_PROVIDER") or "").lower()
     if p:
         return p
     if os.environ.get("AW_LLM_BASE_URL"):
         return "chat"
-    return "codex" if shutil.which("codex") else "none"
+    return "none"
+
+
+def _host(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def leaves_company(p: str) -> bool:
+    """這個報告模型會不會把內容送到公司外面。chat 指向本機、內網或設定好的地端端點不算。"""
+    if p in EXTERNAL_PROVIDERS:
+        return True
+    if p != "chat":
+        return False
+    host = _host(os.environ.get("AW_LLM_BASE_URL", ""))
+    if not host:
+        return True
+    if host == "localhost":
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_loopback or ip.is_private or ip.is_link_local)
+    except ValueError:
+        pass
+    onprem = _host(os.environ.get("SINOTARY_ONPREM_URL", ""))
+    return not (onprem and host == onprem)
+
+
+def touched_confidential(recon: dict) -> bool:
+    return any(f.get("type") in CONFIDENTIAL_FINDINGS for f in recon.get("findings") or [])
 
 
 def _call_codex(context: dict) -> tuple[dict, str]:
@@ -190,8 +233,8 @@ def _call_chat(context: dict) -> tuple[dict, str]:
     return _extract_json(out["choices"][0]["message"]["content"]), f"chat:{model}"
 
 
-def _call_llm(context: dict) -> tuple[dict, str]:
-    p = provider()
+def _call_llm(context: dict, p: str | None = None) -> tuple[dict, str]:
+    p = p or provider()
     fn = {"codex": _call_codex, "openai": _call_openai, "chat": _call_chat}.get(p)
     if fn is None:
         raise ValueError(f"未知的 AW_LLM_PROVIDER：{p}")
@@ -270,9 +313,13 @@ def generate(agent: list[dict], observer: list[dict], recon: dict, use_llm: bool
                       "binding": hashlib.sha256(f"{a_head}:{o_head}:{m_head}".encode()).hexdigest()},
         "note": "此報告由 AI 或規則產生，不在簽章鏈內；每一句都附事件 ID，請以原始事件為準。",
     }
-    if use_llm and provider() != "none":
+    p = provider() if use_llm else "none"
+    if p != "none" and leaves_company(p) and touched_confidential(recon):
+        meta["llm_skipped"] = f"這次工作階段碰過機密設計，報告敘述不送公司外的模型（{p}），改用規則模板"
+        p = "none"
+    if p != "none":
         try:
-            raw, used = _call_llm(build_context(agent, observer, recon, model=model))
+            raw, used = _call_llm(build_context(agent, observer, recon, model=model), p)
             rep, dropped = _validate(raw, ids)
             return {**rep, **meta, "generated_by": f"llm:{used}", "dropped_uncited": dropped}
         except Exception as e:

@@ -268,6 +268,46 @@ ann = {r2["data"].get("pid"): r["annotations"].get(f"O{r2['seq']}", {}).get("sta
 check("hook 設定寫成完整路徑（C:\\Program Files\\Git\\bin\\bash.exe -c '…'）也認得出內層 shell",
       ann.get(109) == "hook", str(ann))
 
+# 報告敘述不外送：真機上裝了 codex，舊版預設會拿它寫報告，把指令、Edit 原文、元件與數值送到雲端
+print("\n報告敘述不外送")
+from sinotary import report  # noqa: E402
+
+_saved_env = {k: os.environ.pop(k, None) for k in ("AW_LLM_PROVIDER", "AW_LLM_BASE_URL", "SINOTARY_ONPREM_URL")}
+_which = report.shutil.which
+report.shutil.which = lambda name, *a, **k: "C:/Users/u/codex.exe" if name == "codex" else _which(name, *a, **k)
+check("找得到 codex 也不會預設用它（預設只用規則模板）", report.provider() == "none", report.provider())
+_calls = []
+_orig_codex = report._call_codex
+report._call_codex = lambda ctx: (_calls.append(ctx),
+                                  ({"headline": "x", "narrative": [], "root_cause": None, "recommendations": []}, "codex"))[1]
+a, o, m = scenario()
+r = reconcile.reconcile(a, o, None, m)
+_rep = report.generate(a, o, r, model=m)
+check("沒設定：不呼叫任何模型", not _calls and _rep["generated_by"] == "template", _rep["generated_by"])
+os.environ["AW_LLM_PROVIDER"] = "codex"
+_conf = {**r, "findings": r["findings"] + [{"id": "F99", "type": "MODEL_ROUTED", "severity": "INFO",
+                                             "title": "分流", "detail": "", "refs": []}]}
+_rep = report.generate(a, o, _conf, model=m)
+check("碰過機密（已分流地端）：明確設了 codex 也不送，改用模板並寫明原因",
+      not _calls and _rep["generated_by"] == "template" and "機密" in (_rep.get("llm_skipped") or ""),
+      f"{_rep['generated_by']} {_rep.get('llm_skipped')}")
+_rep = report.generate(a, o, r, model=m)
+check("沒碰機密、使用者明確設了 codex：才會呼叫", len(_calls) == 1 and _rep["generated_by"] == "llm:codex",
+      _rep["generated_by"])
+os.environ["AW_LLM_PROVIDER"] = "chat"
+for url, out, why in (("http://127.0.0.1:11434/v1", False, "本機 Ollama"), ("http://10.2.3.4:8000/v1", False, "內網"),
+                      ("https://api.example.com/v1", True, "公司外主機")):
+    os.environ["AW_LLM_BASE_URL"] = url
+    check(f"chat 指向{why}：{'算' if out else '不算'}送出公司", report.leaves_company("chat") is out, url)
+os.environ["SINOTARY_ONPREM_URL"] = "https://aup.example.edu:8443"
+os.environ["AW_LLM_BASE_URL"] = "https://aup.example.edu:8443/v1"
+check("chat 指向設定好的地端端點（SINOTARY_ONPREM_URL 同一台）：不算送出公司", not report.leaves_company("chat"))
+report._call_codex, report.shutil.which = _orig_codex, _which
+for k, v in _saved_env.items():
+    os.environ.pop(k, None)
+    if v is not None:
+        os.environ[k] = v
+
 
 if FAILS:
     print(f"\n{len(FAILS)} 項失敗")

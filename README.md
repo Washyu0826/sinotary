@@ -43,7 +43,7 @@ Claude Code ──► SiNotary 代理 ──（一般內容）──► 雲端�
    pip install .
    ```
    Windows 上會一併安裝 `pywintrace`（ETW）。
-4. （選用）鑑識報告要用 Codex：`npm i -g @openai/codex`，然後執行 `codex login`。
+4. （選用）鑑識報告的敘述預設用規則模板產生，不送任何模型；要用模型寫敘述，見下方「AI 鑑識報告」。
 
 > ETW 核心事件與 TPM 金鑰建立在「以系統管理員身分執行」的終端機最穩。沒有管理員權限時，
 > 觀察者會自動退回 psutil 輪詢；沒有 TPM 時，會改用格式相同的軟體 ECDSA 金鑰。
@@ -106,12 +106,15 @@ sinotary --project C:\path\to\your-project service install
 ## AI 鑑識報告
 
 ```powershell
-$env:AW_LLM_PROVIDER = "codex"      # 預設：找得到 codex 就用
-sinotary bundle --out bundle.json --html report.html
+sinotary bundle --out bundle.json --html report.html     # 預設：規則模板，不送任何模型
+$env:AW_LLM_BASE_URL = "http://127.0.0.1:11434/v1"       # 選用：本機或地端的 OpenAI 相容端點（Ollama／vLLM）寫敘述
 ```
 
-- 也可以設 `openai`（Responses API，需要 `OPENAI_API_KEY`）、`chat`（Ollama／vLLM，需要 `AW_LLM_BASE_URL`）或 `none`。
-- Codex 在空的暫存資料夾、唯讀沙箱中執行，看不到你的專案。輸出會用 JSON Schema 強制格式。
+- 報告的事件摘要含使用者指令、修改前後的原文、元件與數值，所以**預設不送任何模型**，要用必須明確設定 `AW_LLM_PROVIDER`。
+- 可選 `chat`（OpenAI 相容端點，`AW_LLM_BASE_URL`）、`codex`（Codex CLI，在空的暫存資料夾、唯讀沙箱中執行）、`openai`（Responses API）。
+- `codex`、`openai` 與指向公司外主機的 `chat` 算「送出公司」：工作階段只要碰過機密設計（指紋命中而分流、被拒絕或有外送嘗試），
+  就一律改用規則模板，報告裡會寫明原因（`llm_skipped`）。
+- 每一句敘述都必須引用事件 ID，引用不存在的 ID 或沒有引用的句子會被丟掉。
 
 ## 機密設計自動分流（地端模型）
 
