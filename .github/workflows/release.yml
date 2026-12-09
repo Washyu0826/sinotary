@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+env:
+  # Windows 主機的 stdout 預設是 cp1252，印不出 ✓、中文
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
