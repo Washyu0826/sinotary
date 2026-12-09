@@ -35,8 +35,11 @@ def collect(agent: list[dict]) -> list[dict]:
         elif k == "EcoConfirmed" and d.get("eco_id") in ecos:
             ecos[d["eco_id"]]["confirmed"] = True
             ecos[d["eco_id"]]["_confirm_ref"] = f"A{r['seq']}"
+            ecos[d["eco_id"]]["confirmed_by"] = d.get("by") or "user"
+            ecos[d["eco_id"]]["confirm_mode"] = d.get("permission_mode")
         elif k == "EcoAmended" and d.get("eco_id") in ecos:
-            ecos[d["eco_id"]]["amendments"].append({**{x: d.get(x) for x in ("ref", "action", "what", "ts")},
+            ecos[d["eco_id"]]["amendments"].append({**{x: d.get(x) for x in ("ref", "action", "what", "ts", "by",
+                                                                              "permission_mode")},
                                                     "_ref": f"A{r['seq']}"})
         elif k == "EcoDecision" and d.get("eco_id") in ecos and d.get("decision") != "allow":
             ecos[d["eco_id"]]["_decisions"].append({**{x: d.get(x) for x in ("decision", "enforced", "tool", "reason",

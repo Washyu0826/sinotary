@@ -114,6 +114,7 @@ def eco_state(proj: str) -> dict | None:
         status = "confirmed"
     return {"id": cur.get("id"), "status": status, "confirmed": bool(cur.get("confirmed")),
             "confirmed_ts": cur.get("confirmed_ts"), "issued_ts": cur.get("ts"),
+            "confirmed_by": cur.get("confirmed_by"),
             "pending_requests": [{k: r.get(k) for k in ("ref", "kind", "what", "why")} for r in requests][:10],
             "amendments": len(cur.get("amendments") or []),
             "rejected": [{k: r.get(k) for k in ("ref", "kind", "what", "ts")} for r in (cur.get("rejected") or [])][-5:],

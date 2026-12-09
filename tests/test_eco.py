@@ -225,6 +225,17 @@ _gone = eco.expire_pending(ST)
 check("工程師沒核准（這一輪結束時還沒執行）→ 記成已拒絕，不再顯示等待確認",
       len(_gone) == 1 and not eco.load(ST).get("pending") and eco.current(ST).get("rejected", [{}])[-1].get("tool_use_id") == "t-sed"
       and eco.resolve_pending(ST, "t-sed") is None, str(_gone))
+from sinotary import checks as _checks, ecoclose as _ecoclose, reconcile as _reconcile  # noqa: E402
+_eco_rec = {"seq": 0, "ts": 1, "kind": "EcoIssued", "data": {"eco": {**eco.current(ST), "confirmed": False}, "mode": "enforce"}}
+for _by, _want in (("auto", True), ("user", False)):
+    _conf = {"seq": 1, "ts": 2, "kind": "EcoConfirmed",
+             "data": {"eco_id": eco.current(ST)["id"], "by": _by, "permission_mode": "bypassPermissions" if _by == "auto" else "default"}}
+    _e = _ecoclose.collect([_eco_rec, _conf])[0]
+    _rep = _reconcile.Report()
+    _checks._eco_checks(_rep, {"eco": {"ecos": [{"eco": {k: v for k, v in _e.items() if not k.startswith("_")},
+                                                 "issued_ref": "A0", "confirm_ref": "A1", "decisions": [], "mode": "enforce"}]}}, {})
+    _t = {f["type"] for f in _rep.findings}
+    check(f"略過權限模式下的確認 → {'HIGH「不是人按的」' if _want else '一般確認不會誤報'}", ("ECO_AUTO_CONFIRMED" in _t) == _want, str(_t))
 check("WebFetch → 拒絕", eco.decide(eco.current(ST), eco.classify("WebFetch", {"url": "https://example.com"}))["decision"] == "deny")
 
 c58_old = '(property "Value" "100nF"'

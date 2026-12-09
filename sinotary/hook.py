@@ -100,13 +100,19 @@ def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
             eco.note_pending(st, tid, dec)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": dec["decision"],
                                        "permissionDecisionReason": "SiNotary：" + dec["reason"]}}
-    res = eco.resolve_pending(st, tid)  # PostToolUse：工具真的執行了 = 工程師按了核准
+    # 略過權限模式下不會跳確認視窗：這次「核准」不是人按的，要記清楚
+    pm = payload.get("permission_mode")
+    who = {"permission_mode": pm, "by": "auto" if pm in AUTO_APPROVE_MODES else "user"}
+    res = eco.resolve_pending(st, tid, who["by"])  # PostToolUse：工具真的執行了 = 工程師按了核准
     if res:
         if res["confirmed"]:
-            chain.append(log, "EcoConfirmed", {"eco_id": res["eco_id"], "tool_use_id": tid})
+            chain.append(log, "EcoConfirmed", {"eco_id": res["eco_id"], "tool_use_id": tid, **who})
         for am in res["amended"]:
-            chain.append(log, "EcoAmended", {"eco_id": res["eco_id"], **am})
+            chain.append(log, "EcoAmended", {"eco_id": res["eco_id"], **am, **who})
     return None
+
+
+AUTO_APPROVE_MODES = ("bypassPermissions", "dontAsk")
 
 
 def _emit(obj: dict) -> None:

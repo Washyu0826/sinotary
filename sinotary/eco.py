@@ -603,7 +603,7 @@ def expire_pending(state_dir: str | Path) -> list[dict]:
     return out
 
 
-def resolve_pending(state_dir: str | Path, tool_use_id: str) -> dict | None:
+def resolve_pending(state_dir: str | Path, tool_use_id: str, by: str = "user") -> dict | None:
     """PostToolUse：這個工具真的執行了 = 工程師按了核准。回傳 {"confirmed": bool, "amended": [...]}。"""
     st = load(state_dir)
     pend = (st.get("pending") or {}).pop(tool_use_id, None)
@@ -612,7 +612,7 @@ def resolve_pending(state_dir: str | Path, tool_use_id: str) -> dict | None:
         return None
     out = {"eco_id": eco.get("id"), "confirmed": False, "amended": []}
     if not eco.get("confirmed"):
-        eco["confirmed"], eco["confirmed_ts"] = True, time.time()
+        eco["confirmed"], eco["confirmed_ts"], eco["confirmed_by"] = True, time.time(), by
         out["confirmed"] = True
     for r in pend.get("requests") or []:
         if r.get("kind") in ACTIONS:

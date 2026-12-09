@@ -230,7 +230,13 @@ def _eco_checks(rep, design: dict | None, out: dict) -> None:
                 f"依使用者指令「{e.get('request', '')[:80]}」以{'netlist 走訪' if e.get('basis') == 'netlist' else '元件比對'}"
                 f"產生；任務類型：{'＋'.join(e.get('task', []))}。"
                 + ("模型證人也確認這句話是使用者自己打的。" if it.get("prompt_seen_by_model_witness") else "")
-                + ("工程師已確認。" if e.get("confirmed") else ""), [it["issued_ref"]])
+                + (("略過權限模式下自動確認（不是人按的）。" if e.get("confirmed_by") == "auto" else "工程師已確認。")
+                   if e.get("confirmed") else ""), [it["issued_ref"]])
+        if e.get("confirmed") and e.get("confirmed_by") == "auto":
+            rep.add("HIGH", "ECO_AUTO_CONFIRMED", f"{eid} 是在略過權限模式下確認的：不是人按的",
+                    f"Claude Code 以 {e.get('confirm_mode')} 模式執行，不會跳出確認視窗；變更單的「工程師確認」"
+                    "由系統自動通過。範圍仍然照變更單執行（越界照樣拒絕），但這次修改沒有人事先看過，請工程師補看。",
+                    [x for x in (it.get("confirm_ref"), it["issued_ref"]) if x])
         if it.get("prompt_seen_by_model_witness") is False:
             # 模型代理看過這張單底下的請求，卻從沒在使用者自己打的文字裡看到開單依據的那句話：
             # 變更單可能不是從使用者的話產生的（被改寫、偽造，或由子 agent 轉述的指令開出）
@@ -247,6 +253,12 @@ def _eco_checks(rep, design: dict | None, out: dict) -> None:
                     "這些動作不在變更單上，所以在執行前就被拒絕——判斷依據是「任務不需要」，不是偵測到攻擊。"
                     f"共 {len(hard)} 次。", [d["_ref"] for d in hard][:8])
         for am in e.get("amendments", []):
+            if am.get("by") == "auto":
+                rep.add("HIGH", "ECO_AUTO_CONFIRMED",
+                        f"超出 {eid} 的變更被自動通過：{am.get('ref')} {ACTIONS.get(am.get('action'), am.get('action'))}",
+                        f"AI 提出超出範圍的變更（{am.get('what')}），Claude Code 在 {am.get('permission_mode')} 模式下沒有詢問就執行了，"
+                        "不是工程師核准的。請工程師檢查這項變更。", [am["_ref"]] if am.get("_ref") else [])
+                continue
             rep.add("LOW", "ECO_AMENDED", f"工程師核准變更申請：{am.get('ref')} {ACTIONS.get(am.get('action'), am.get('action'))}",
                     f"AI 提出超出 {eid} 範圍的變更（{am.get('what')}），由工程師在 Claude Code 中核准，已追加到變更單。",
                     [am["_ref"]] if am.get("_ref") else [])
