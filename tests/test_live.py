@@ -69,5 +69,18 @@ for _ in range(40):  # 紀錄變了 → 背景重算 → 新版本
 check(len(json.loads(body)["agent"]) == 2, "紀錄檔有變 → 自動重算出新的 bundle")
 s, _, body = get("/__sinotary/health")
 check(s == 200 and json.loads(body)["ok"], "health 端點仍正常")
+
+# 第二個專案 → 首頁變成專案清單；清單只用變更單狀態、檔案時間與已經算好的摘要，不替專案重算 bundle
+PROJ2 = TMP / "proj2"
+PROJ2.mkdir()
+project_state_dir(PROJ2)
+chain.append(agent_log_path(PROJ2), "SessionStart", {"session_id": "s2"})
+s, _, body = get("/__sinotary/")
+page = body.decode("utf-8")
+check(s == 200 and "proj2" in page and f"/__sinotary/dashboard/{pid}" in page
+      and f"/__sinotary/dashboard/{project_id(PROJ2)}" in page, "兩個專案 → 首頁列出專案清單，各自連到儀表板")
+check("需要注意" in page and "打開儀表板後對帳" in page, "看過的專案帶著上次對帳的摘要；沒看過的不會被重算")
+check(project_id(PROJ2) not in srv.live.cache, "專案清單不會替專案產生 bundle")
+check("<form" not in page and "<button" not in page, "專案清單是唯讀的：沒有表單或核准按鈕")
 srv.shutdown()
 print(f"即時儀表板測試全部通過（{ok} 項）")

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>SiNotary · AI 變更單儀表板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5 20 6v6c0 4.6-3.3 8.4-8 9.5C7.3 20.4 4 16.6 4 12V6z' fill='%233fb950'/%3E%3Cpath d='m8.5 12 2.4 2.4 4.6-4.8' fill='none' stroke='%230b0d10' stroke-width='2'/%3E%3C/svg%3E">
 <meta name="claude:search" content="SiNotary 儀表板：AI coding agent 改 KiCad 電路時，AI 變更單（AI-ECO）說好的範圍與電路實際變更並排比對；三位證人（agent hooks、OS 觀察者、模型代理）依時間對齊的時間軸與不一致清單；雜湊鏈、ECDSA／Ed25519 簽章與觀察者公證在瀏覽器裡用 WebCrypto 重新驗證。可接 SiNotary 代理即時更新，或載入 bundle.json。">
 <style>
   :root{
@@ -54,6 +55,7 @@
   .live-pill.err{border-color:var(--bad-line);color:var(--bad-ink);background:var(--bad-soft)} .live-pill.err .live-dot{background:var(--bad);animation:none}
   .live-pill.idle{border-color:var(--line-2);color:var(--muted);background:transparent} .live-pill.idle .live-dot{background:var(--faint);animation:none}
   .static-pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid var(--line-2);border-radius:999px;color:var(--ink-2)}
+  [hidden]{display:none!important}
   .btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:1px solid var(--line-2);border-radius:6px;background:var(--panel);color:var(--ink);font-size:12.5px;cursor:pointer;white-space:nowrap;text-decoration:none}
   .btn:hover{background:var(--panel-2);border-color:#404955}
   .btn.primary{background:var(--ink);border-color:var(--ink);color:#0b0d10;font-weight:650}
@@ -155,7 +157,8 @@
   .lines .ln.okc .ic{color:var(--ok)} .lines .ln.badc{color:var(--bad-ink)} .lines .ln.badc .ic{color:var(--bad)}
   .claimbox{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-2);font-size:12px;color:var(--ink-2)}
   .claimbox .lbl{color:var(--muted);font-size:11.5px}
-  .claimbox .cq{margin:4px 0 6px;padding:6px 9px;border-radius:5px;background:var(--bg-2);border:1px solid var(--line);color:var(--ink-2);font-size:12.5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+  .claimbox .cq{margin:4px 0 6px;padding:6px 9px;border-radius:5px;background:var(--bg-2);border:1px solid var(--line);color:var(--ink-2);font-size:12.5px}
+  .claimbox .cq span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
   .claimbox .cv{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
   .chg .file{flex:none;font:11px var(--mono);color:var(--muted);margin-left:4px}
   .sch{display:flex;gap:8px;margin-top:10px}
@@ -181,7 +184,16 @@
   .reqs{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:4px}
   .reqs li{display:flex;gap:8px;align-items:baseline;font-size:12px;color:var(--ink-2)}
   .reqs .ref{font:650 12.5px var(--mono);color:var(--ink)}
-  .eco-foot{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:14px;padding:9px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:11.5px}
+  .eco-foot{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:auto;padding:9px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:11.5px}
+  .eco > .eco-foot{margin-top:auto}
+  .eco > :nth-last-child(2){margin-bottom:14px}
+  .keyf{margin:12px 18px 0;border:1px solid var(--line-2);border-radius:6px;overflow:hidden;background:var(--bg-2)}
+  .keyf h4{display:flex;align-items:center;gap:8px;margin:0;padding:8px 12px;font-size:12.5px;color:var(--ink-2);border-bottom:1px solid var(--line)}
+  .kf{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 12px;font-size:12px}
+  .kf + .kf{border-top:1px solid var(--line)}
+  .kf .what{color:var(--ink);font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kf .why{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kf .bt{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:260px}
   .eco-foot span{display:inline-flex;align-items:center;gap:5px}
 
   /* ---------- 側欄：證人、分流、用量 ---------- */
@@ -339,15 +351,16 @@
   .dh strong{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .db{flex:1;overflow:auto;padding:14px 16px 20px;display:grid;gap:14px;align-content:start}
   .dsec h4{margin:0 0 6px;font-size:11.5px;font-weight:650;color:var(--muted);letter-spacing:.03em}
+  .dsec + .dsec{padding-top:12px;border-top:1px solid var(--line)}
   .dsec p{margin:0;font-size:12.5px;color:var(--ink-2)}
   .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;margin:0;font-size:12px}
   .kv dt{color:var(--muted);white-space:nowrap} .kv dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere;color:var(--ink-2)}
   pre.raw{margin:0;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--bg-2);font:11.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink-2)}
   .lightbox{width:min(1600px,96vw);max-width:none;height:min(92vh,1100px);max-height:none;padding:0;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);overflow:hidden}
   .lightbox[open]{display:flex;flex-direction:column}
-  .lb-body{flex:1;overflow:auto;background:#fff;display:grid;place-items:center}
-  .lb-body img{display:block;max-width:100%;max-height:100%;cursor:zoom-in}
-  .lb-body.zoom{display:block} .lb-body.zoom img{max-width:none;max-height:none;width:230%;cursor:zoom-out}
+  .lb-body{flex:1;min-height:0;position:relative;overflow:auto;background:#fff}
+  .lb-body img{position:absolute;inset:0;display:block;width:100%;height:100%;padding:18px;box-sizing:border-box;object-fit:contain;cursor:zoom-in}
+  .lb-body.zoom img{position:static;width:240%;height:auto;max-width:none;padding:24px;cursor:zoom-out}
   .lb-foot{display:flex;align-items:center;gap:16px;padding:8px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
   .lb-foot i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 
@@ -617,8 +630,12 @@ function summarizeAgent(r){
       if (d.decision === "ask") return {k:(d.requests || []).length ? "變更單：申請範圍外修改" : "變更單：請工程師確認", s:ops, tone:"wait", icon:"clock"};
       return {k:"變更單：放行", s:ops, tone:"ok", icon:"check"};
     }
-    case "EcoConfirmed": return {k:`工程師確認 ${d.eco_id || ""}`, s:"在 Claude Code 的確認視窗按下核准", tone:"ok", icon:"check"};
-    case "EcoAmended": return {k:"工程師核准追加", s:`${d.ref || ""} ${d.what || ACT_ZH[d.action] || ""}`, tone:"ok", icon:"check"};
+    case "EcoConfirmed": return d.by === "auto"
+      ? {k:`自動確認 ${d.eco_id || ""}`, s:`略過權限模式${d.permission_mode ? `（${d.permission_mode}）` : ""}：沒有跳確認視窗，不是人按的`, tone:"bad", icon:"alert"}
+      : {k:`工程師確認 ${d.eco_id || ""}`, s:"在 Claude Code 的確認視窗按下核准", tone:"ok", icon:"check"};
+    case "EcoAmended": return d.by === "auto"
+      ? {k:"自動追加（不是人核准的）", s:`${d.ref || ""} ${d.what || ACT_ZH[d.action] || ""}`, tone:"bad", icon:"alert"}
+      : {k:"工程師核准追加", s:`${d.ref || ""} ${d.what || ACT_ZH[d.action] || ""}`, tone:"ok", icon:"check"};
     case "EcoRequestsRejected": return {k:"申請沒有執行（工程師拒絕或中斷）", s:(d.requests || []).map(x => `${x.ref || ""} ${x.what || ""}`.trim()).join("；"), icon:"x"};
     case "EcoIssueFailed": return {k:"無法開立變更單", s:d.error || "", tone:"bad", icon:"alert"};
     case "ClaimChallenge": return {k:"當場質問：回報與實際不一致", s:`AI 沒說：${(d.undisclosed || []).join("、")} · 回報提到：${(d.claimed || []).join("、") || "—"}`, tone:"bad", icon:"alert"};
@@ -665,7 +682,7 @@ function isNoise(e, st){
 // ---- 狀態 ----
 let B = null, V = null, refIndex = new Map(), REL = new Map(), T0 = 0;
 let firstRender = true, FRESH = new Set(), FRESH_F = new Set();
-const SEEN = new Set(), SEEN_F = new Set();
+const SEEN = new Map(), SEEN_F = new Set();  // SEEN：事件 ID → 時間（同一個 ID 換了時間，代表紀錄被重設，也算新事件）
 const UI = {showNoise:false, order: LIVE_URL ? "desc" : "asc", eco:null, sev:null, open:new Set(), active:null, hits:[]};
 const SCH = {before:"", after:"", sheet:"", cacheKey:""};
 let LB = "after";
@@ -738,7 +755,8 @@ function ecoVerdict(it, es, R){
   const crit = new Set((R.findings || []).filter(f => f.severity === "CRITICAL").map(f => f.type));
   const isCur = !es || es.id === (it.eco || {}).id;
   const waiting = es && isCur && ["awaiting_confirmation", "awaiting_amendment"].includes(es.status);
-  const v = {within, outside, enforced, audit, waiting, pending: waiting ? (es.pending_requests || []).length : 0};
+  const v = {within, outside, enforced, audit, waiting,
+    pending: waiting ? (es.pending_requests || []).length + (es.status === "awaiting_confirmation" ? 1 : 0) : 0};
   if (waiting) return {...v, tone:"wait", label: es.status === "awaiting_amendment" ? "等待工程師在 Claude Code 核准" : "等待工程師在 Claude Code 確認"};
   if (outside || (st && st.ok === false) || audit || (isCur && (crit.has("ECO_VIOLATION") || crit.has("CONFIDENTIAL_EXFIL"))))
     return {...v, tone:"bad", label:"有越權"};
@@ -761,7 +779,7 @@ function allowedCol(it){
     body = `<div class="none">${ic("eye")}<div><b>唯讀變更單</b>：可以讀檔、分析，不能修改設計檔。${(e.notes || []).length ? `<div class="muted small">${esc(e.notes.join("；"))}</div>` : ""}</div></div>`;
   } else {
     const items = (e.scope || []).map(s => `<li class="sc"><span class="ref">${esc(s.ref)}</span><span class="val">${esc(s.value ?? "")}</span><span class="act">只能${esc(acts)}</span>${pathHTML(s.why, e.anchors, s.ref)}</li>`).join("");
-    const am = (e.amendments || []).map(a => `<li class="sc am"><span class="ref">${esc(a.ref)}</span><span class="val">${esc(a.what || "")}</span><span class="act">${esc(ACT_ZH[a.action] || a.action)}</span><div class="path"><span class="tag ok">${ic("check")}工程師核准後追加</span>${chips(a._ref ? [a._ref] : [])}</div></li>`).join("");
+    const am = (e.amendments || []).map(a => `<li class="sc am"><span class="ref">${esc(a.ref)}</span><span class="val">${esc(a.what || "")}</span><span class="act">${esc(ACT_ZH[a.action] || a.action)}</span><div class="path">${a.by === "auto" ? `<span class="tag bad">${ic("alert")}自動追加，不是人核准的</span>` : `<span class="tag ok">${ic("check")}工程師核准後追加</span>`}${chips(a._ref ? [a._ref] : [])}</div></li>`).join("");
     body = `<ul class="scope">${items}${am}</ul>`;
   }
   const denied = Object.keys(ACT_ZH).filter(a => !(e.actions || []).includes(a)).map(a => ACT_ZH[a]).concat(["任何外連指令"]);
@@ -780,7 +798,7 @@ function claimLine(cl){
   else if (cl.consistent) verdict = `<span class="ok-t">${ic("check")}回報與實際一致</span>`;
   const text = String(cl.text || "").replace(/[*`#>]+/g, "").replace(/\s+/g, " ").trim();
   return `<div class="claimbox"><div class="lbl">AI 的回報${cl.source === "model" ? "（模型證人記錄，agent 改不到）" : cl.source === "agent" ? "（agent 自述）" : ""}</div>
-    ${text ? `<div class="cq" title="${esc(text.slice(0, 600))}">「${esc(text.slice(0, 300))}」</div>` : ""}
+    ${text ? `<div class="cq" title="${esc(text.slice(0, 600))}"><span>「${esc(text.slice(0, 300))}」</span></div>` : ""}
     <div class="cv"><span>提到 <span class="refs-inline">${esc((cl.claimed || []).join(" ") || "—")}</span></span>${verdict}</div></div>`;
 }
 function schThumbs(D){
@@ -833,6 +851,19 @@ function blocksHTML(it){
   const title = audit ? `${audit} 個越權動作沒有被擋（稽核模式只記錄）${enforced ? `；${enforced} 個已擋下` : ""}` : `已擋下 ${enforced} 個越權動作`;
   return `<div class="blocks"><h4>${ic("ban")}${title}</h4>${rows}</div>`;
 }
+function keyFindingsHTML(R){
+  // 沒有變更單時，卡片列出最需要注意的發現（嚴重／高／中），點編號看證據
+  const fs = [...(R.findings || [])].filter(f => (SEV_RANK[f.severity] ?? 9) <= 2)
+    .sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity] || (+String(a.id).slice(1) - +String(b.id).slice(1)));
+  if (!fs.length) return "";
+  const rows = fs.slice(0, 5).map(f => {
+    const fresh = FRESH_F.has(fKey(f));
+    return `<div class="kf${fresh ? (SEV_RANK[f.severity] <= 1 ? " flash" : " is-new") : ""}"><span class="sev ${esc(f.severity)}">${SEV_ZH[f.severity] || esc(f.severity)}</span>
+      <div style="min-width:0"><div class="what" title="${esc(f.title)}">${esc(f.title)}</div><div class="why" title="${esc(f.detail)}">${esc(f.detail)}</div></div>
+      <div class="bt">${isStopped(f) ? `<span class="tag ok">已攔截</span>` : ""}${chips([f.id, ...(f.refs || []).slice(0, 3)])}</div></div>`;
+  }).join("");
+  return `<div class="keyf"><h4>${ic("alert")}需要注意 · ${fs.length}${fs.length > 5 ? "（先列 5 個，完整清單在「發現」）" : ""}</h4>${rows}</div>`;
+}
 function waitHTML(es){
   if (!es || !["awaiting_confirmation", "awaiting_amendment"].includes(es.status)) return "";
   const amend = es.status === "awaiting_amendment";
@@ -863,20 +894,22 @@ function ecoCardHTML(bundle, R, D, rep, es){
         <span class="eco-meta"><span class="tag ghost">這個工作階段沒有開立 AI-ECO</span></span></div>
       <p class="verdict">${esc(hl || "沒有發現不一致")} ${chips(hlCites)}</p>
       <div class="kpis">${k(n("CRITICAL"), "嚴重", "bad")}${k(n("HIGH"), "高", "bad")}${k(n("MEDIUM"), "中", "wait")}${k(stopped, "已攔截", "ok")}<div class="kpi"><b>${tools}</b><span>工具呼叫</span></div></div>
+      ${keyFindingsHTML(R)}
       <div class="eco-foot"><span>${ic("info")}AI 變更單在使用者對電路專案下指令時自動開立；這次的紀錄裡沒有變更單，以三方證人的對帳為準。</span></div></section>`;
   }
   const e = it.eco || {}, items = E.ecos || [], isLast = it === items[items.length - 1];
   const vd = ecoVerdict(it, es, R);
   setHeaderEco(vd.tone, vd.label, e.id);
   const confTs = es && es.id === e.id && es.confirmed_ts ? toMs(es.confirmed_ts) : (refIndex.get(it.confirm_ref) || {}).ts;
-  const conf = e.readonly ? `<span class="tag">唯讀</span>` : vd.waiting ? `<span class="tag wait">${ic("clock")}等待確認</span>`
+  const conf = e.readonly ? `<span class="tag">唯讀</span>` : vd.waiting ? `<span class="tag wait">${ic("clock")}${es.status === "awaiting_amendment" ? "等待核准" : "等待確認"}</span>`
+    : (e.confirmed_by === "auto" || (es && es.id === e.id && es.confirmed_by === "auto")) ? `<span class="tag bad" title="Claude Code 以略過權限模式執行，不會跳確認視窗">${ic("alert")}自動確認：沒有人按${confTs ? " " + fmtClock(confTs) : ""}</span>`
     : (e.confirmed || (es && es.id === e.id && es.confirmed)) ? `<span class="tag ok">${ic("check")}工程師已確認${confTs ? " " + fmtClock(confTs) : ""}</span>` : `<span class="tag">尚未確認</span>`;
   const mode = it.mode === "enforce" ? `<span class="tag ghost">強制執行</span>` : it.mode ? `<span class="tag ghost">${ic("alert")}稽核模式：只記錄、不攔截</span>` : "";
   const tabs = items.length > 1 ? `<div class="seg" role="tablist" aria-label="切換變更單">${items.map(x => { const id = (x.eco || {}).id; return `<button type="button" role="tab" data-act="eco" data-v="${esc(id)}" aria-selected="${x === it}">${esc(id)}</button>`; }).join("")}</div>` : "";
   const k = (num, lbl, cls) => `<div class="kpi ${num ? cls : "zero"}"><b>${num}</b><span>${lbl}</span></div>`;
   const kpis = [k(vd.within, "範圍內變更", "ok"), k(vd.outside, "範圍外變更", "bad"),
     vd.audit ? k(vd.audit, "越權沒有被擋", "bad") : k(vd.enforced, "已擋下越權", "bad"),
-    es && es.id === e.id ? k(vd.pending, "等待核准", "wait") : "", `<div class="kpi"><b>${tools}</b><span>工具呼叫</span></div>`].join("");
+    es && es.id === e.id ? k(vd.pending, "等待工程師處理", "wait") : "", `<div class="kpi"><b>${tools}</b><span>工具呼叫</span></div>`].join("");
   const verdictText = isLast ? hl : `${e.id}：${vd.label}`;
   return `<section class="card eco t-${vd.tone}" id="sec-eco" aria-label="AI 變更單">
     <div class="eco-head"><span class="state"><span class="sdot"></span>${esc(vd.label)}</span>
@@ -906,7 +939,7 @@ function witnessHTML(bundle, R, v){
   return `<section class="card" id="sec-witness" aria-label="證人完整性">
     <div class="ph"><h2>證人完整性</h2><span class="sub">在你的瀏覽器裡重新計算</span><span class="tools">${allOk ? `<span class="tag ok">${ic("check")}全部通過</span>` : `<span class="tag bad">${ic("alert")}有問題</span>`}</span></div>
     <ul class="wit">
-      <li class="w"><span class="lb">A</span><div style="min-width:0"><div class="w-name">證人一 · agent hooks</div><div class="w-sub">${v.a.count} 筆 · 觀察者公證 ${v.w.match}${v.w.mismatch ? `／<span class="bad-t">${v.w.mismatch} 不符</span>` : ""} · 只證明沒被亂改</div></div><div class="w-st">${chain(v.a.ok)}</div></li>
+      <li class="w"><span class="lb">A</span><div style="min-width:0"><div class="w-name">證人一 · agent hooks</div><div class="w-sub">${v.a.count} 筆 · 觀察者公證 ${v.w.match}${v.w.mismatch ? `／<span class="bad-t">${v.w.mismatch} 不符</span>` : ""} · 只證明沒被亂改</div></div><div class="w-st">${chain(v.a.ok)}${v.w.mismatch ? `<span class="tag bad">${ic("x")}和公證不符</span>` : ""}</div></li>
       <li class="w"><span class="lb">O</span><div style="min-width:0"><div class="w-name">證人二 · OS 觀察者</div><div class="w-sub">${v.o.count} 筆 · ${alg}${v.cp.hardware ? " · TPM 硬體金鑰" : v.cp.provider ? " · 軟體金鑰" : ""}${anchors ? ` · RFC 3161 ×${anchors}` : ""}</div></div><div class="w-st">${chain(v.o.ok)}${sig}</div></li>
       <li class="w"><span class="lb">M</span><div style="min-width:0"><div class="w-name">證人三 · 模型代理</div><div class="w-sub">${hasModel ? `${v.m.count} 筆 · ${(R.stats || {}).model_tool_uses || 0} 次模型要求的工具 · 公證 ${v.mw.match}` : "沒有模型 API 紀錄"}</div></div><div class="w-st">${hasModel ? chain(v.m.ok) + (v.mw.mismatch ? `<span class="tag bad">被改寫</span>` : "") : `<span class="tag">未啟用</span>`}</div></li>
     </ul>
@@ -949,12 +982,12 @@ function minimapHTML(all, t0, t1){
   const span = Math.max(1000, t1 - t0);
   const pos = ts => Math.max(0, Math.min(100, (ts - t0) / span * 100)).toFixed(3);
   const lanes = LANES.map(l => `<span class="lb" title="${l.name}">${l.L}</span><div class="mm-track">${all.filter(e => e.side === l.side).map(e =>
-    `<button type="button" class="tk t-${e._tone}${e._noise ? " noise" : ""}" style="left:${pos(e.ts)}%" data-ref="${e.id}" tabindex="-1" title="${esc(e.id + " · " + fmtRel(e.ts, t0) + " · " + e._k)}"></button>`).join("")}</div>`).join("");
+    `<button type="button" class="tk t-${e._tone}${e._noise ? " noise" : ""}" style="left:${pos(e.ts)}%" data-ref="${e.id}" tabindex="-1" title="${esc(e.id + " · " + fmtRel(e.ts, t0) + " · " + e._k)}" aria-label="${esc(e.id + " " + e._k)}"></button>`).join("")}</div>`).join("");
   const marks = [];
   let routed = false;
   for (const e of all){
     if (e.kind === "EcoIssued") marks.push({ts:e.ts, t:`開單 ${(e.data.eco || {}).id || ""}`, c:""});
-    else if (e.kind === "EcoConfirmed") marks.push({ts:e.ts, t:"工程師確認", c:"ok"});
+    else if (e.kind === "EcoConfirmed") marks.push(e.data.by === "auto" ? {ts:e.ts, t:"自動確認", c:"bad"} : {ts:e.ts, t:"工程師確認", c:"ok"});
     else if (e.kind === "ClaimChallenge") marks.push({ts:e.ts, t:"當場質問", c:"bad"});
     else if (e.kind === "model_route_refused") marks.push({ts:e.ts, t:"拒絕轉送", c:"bad"});
     else if (e.kind === "model_routed" && (!routed || e.data.lock_started)){ routed = true; marks.push({ts:e.ts, t:"改送地端", c:"ok"}); }
@@ -1189,7 +1222,7 @@ function render(bundle, v){
   REL = buildRelations(all, ann);
   const t0 = all.length ? all[0].ts : 0, t1 = all.length ? all[all.length - 1].ts : 0;
   T0 = t0;
-  FRESH = firstRender ? new Set() : new Set(all.filter(e => !SEEN.has(e.id)).map(e => e.id));
+  FRESH = firstRender ? new Set() : new Set(all.filter(e => SEEN.get(e.id) !== e.ts).map(e => e.id));
   FRESH_F = firstRender ? new Set() : new Set(R.findings.map(fKey).filter(k => !SEEN_F.has(k)));
   // 電路圖：依變更單重新上色（同一份資料只做一次）
   const viz = D.schviz;
@@ -1222,7 +1255,7 @@ function render(bundle, v){
     const nb = all.filter(e => FRESH.has(e.id) && e._tone === "bad").length;
     $("#sr").textContent = `新增 ${FRESH.size} 筆事件${nb ? `，其中 ${nb} 筆被攔截或有問題` : ""}`;
   }
-  all.forEach(e => SEEN.add(e.id));
+  all.forEach(e => SEEN.set(e.id, e.ts));
   R.findings.forEach(f => SEEN_F.add(fKey(f)));
   firstRender = false;
 }
@@ -1372,21 +1405,25 @@ async function liveLoop(){
   $("#app").innerHTML = `<div class="loading" role="status"><div class="spin"></div><div>正在向 SiNotary 代理要第一份對帳結果（第一次可能要幾秒）…</div></div>`;
   let last = "";
   const tick = async () => {
+    const ac = new AbortController(), guard = setTimeout(() => ac.abort(), 45000);  // 連線卡住時不要讓畫面停在舊資料
     try {
-      const r = await fetch(LIVE_URL, {cache:"no-store"});
+      const r = await fetch(LIVE_URL, {cache:"no-store", signal:ac.signal});
       if (r.ok){
         const t = await r.text();
         const busy = document.querySelector("dialog[open]") || String(window.getSelection() || "");
+        let bad = false;
         if (t !== last && !busy){
           last = t;
-          await load(JSON.parse(t));
+          try { await load(JSON.parse(t)); } catch (e){ console.error(e); bad = true; }
         }
-        setMode(r.headers.get("x-sinotary-error") === "1" ? "error" : "live", {building: r.headers.get("x-sinotary-building") === "1"});
+        setMode(bad || r.headers.get("x-sinotary-error") === "1" ? "error" : "live", {building: r.headers.get("x-sinotary-building") === "1"});
       } else {
         setMode("waiting");
       }
     } catch (e){
       setMode("offline");
+    } finally {
+      clearTimeout(guard);
     }
     setTimeout(tick, 2000);
   };
