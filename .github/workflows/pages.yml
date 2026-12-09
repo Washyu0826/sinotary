@@ -1,9 +1,8 @@
 name: verify-page
 
+# 只在手動觸發時跑：這個 repo 沒有開 GitHub Pages，推程式碼時自動部署只會失敗。
+# 要用的話先在 Settings → Pages 選 GitHub Actions，再從 Actions 頁面手動執行。
 on:
-  push:
-    branches: [main]
-    paths: ["sinotary/viewer.html", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
