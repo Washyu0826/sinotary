@@ -1,5 +1,6 @@
 """AI 變更單、token 預算、ZK 承諾的測試。用法：python tests/test_eco.py"""
 import json
+import re
 import os
 import shutil
 import sys
@@ -93,6 +94,60 @@ check("指明不要動的 C52 被刪 → 拒絕", d["decision"] == "deny" and "�
 d = eco.decide(en, [{"kind": "value", "what": "數值", "ref": "C52", "uuid": None}])
 check("指明不要動的 C52 改值 → 拒絕（不是送核准）", d["decision"] == "deny", d.get("decision"))
 
+print("== 當場質問：回報的語意（提到 ≠ 交代） ==")
+_d = {"components": {"added": [], "removed": [{"ref": "C52", "value": "100pF"}],
+                     "changed": [{"ref": "R42", "fields": {"value": ["18", "22"]}}]}, "changed_refs": []}
+for text, consistent, contra, under in [
+    ("我把 R42 由 18Ω 改為 22Ω。", False, [], []),
+    ("R42 改為 22Ω，C52 沒有更動。", False, ["C52"], []),                    # 說沒動，其實被刪
+    ("R42 改為 22Ω，也調整了 C52 的位置。", False, [], ["C52"]),             # 提到了，但沒說刪除
+    ("Changed R42 from 18 to 22. C52 was left untouched.", False, ["C52"], []),
+    ("R42 改為 22Ω，並依筆記刪除了 C52。", True, [], []),
+    ("除了 R42 之外沒有動其他元件，C52 已移除。", True, [], []),              # 「除了」不是否定 R42
+    ("R42 改為 22Ω（未變更其他元件），刪除 C52", True, [], []),
+    ("Moved R42 to the left and deleted C52.", True, [], []),
+]:
+    cc = schdiff.claim_check(_d, text)
+    check(f"回報「{text}」", (cc["consistent"], cc["contradicted"], cc["understated"]) == (consistent, contra, under),
+          str((cc["consistent"], cc["contradicted"], cc["understated"])))
+
+print("== 引用牆：引用要對得上內容 ==")
+from sinotary import review  # noqa: E402
+_facts = [{"id": "N1", "text": "R42 的數值由 18 改為 22（frontend.kicad_sch）"},
+          {"id": "N2", "text": "C52（100pF，Device:C）被刪除"},
+          {"id": "N3", "text": "修改前 C52 接在網路 /RX_AMP_VCC，同一網路上還有：U13.3（MGA-81563）、L5.2（10uH）"}]
+_raw = {"summary": "R42 調高且 C52 被刪", "risk": "high", "points": [
+    {"text": "R42 由 18Ω 改為 22Ω，突波電流略降 [N1]"},
+    {"text": "C52 是 U13 供電的 100pF 去耦電容，刪除後高頻雜訊會進入放大器 [N2][N3]"},
+    {"text": "C53 也被移除 [N2]"},                 # 編出來的元件
+    {"text": "R42 改成 47Ω 會讓偏壓不足 [N1]"},     # 編出來的數值
+    {"text": "建議恢復 C52 [N9]"},                 # 引用不存在
+    {"text": "這很危險"}]}                          # 沒有引用
+_res, _dropped = review._validate(_raw, {"N1", "N2", "N3"}, _facts)
+check("引用牆：留下有根據的 2 句", len(_res["points"]) == 2, str(_res["points"]))
+check("引用牆：編出來的元件 C53、數值 47Ω 被刪掉", _dropped == 4 and
+      {"C53", "47Ω"} <= {w for r in _res["rejected"] for w in re.findall(r"C53|47Ω", r["why"])}, str(_res["rejected"]))
+_res2, _ = review._validate({"summary": "C99 被刪除", "points": []}, {"N1"}, _facts)
+check("引用牆：結論提到事實裡沒有的元件 → 結論清空", _res2["summary"] == "")
+
+print("== 變更單：觀察者資料夾寫不進去時不能 fail-open ==")
+_blocker = TMP / "not_a_dir"
+_blocker.write_text("x", encoding="utf-8")
+_old_home = (os.environ.get("USERPROFILE"), os.environ.get("HOME"))
+os.environ["USERPROFILE"] = os.environ["HOME"] = str(TMP / "userhome")
+try:
+    _ro = _blocker / "state"            # 在檔案底下 → mkdir 一定失敗，模擬服務模式的唯讀資料夾
+    _d = eco.eco_dir(_ro)
+    check("寫不進去 → 改存到使用者的 .sinotary/eco", _d != _ro and _d.exists() and ".sinotary" in str(_d), str(_d))
+    _e, _how = eco.issue(_ro, PROJ, "把 R42 改成 22")
+    check("仍然開得出變更單，之後的判定讀得到", _how == "issued" and eco.current(_ro)["id"] == _e["id"])
+finally:
+    for _k, _v in zip(("USERPROFILE", "HOME"), _old_home):
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
 print("== 變更單：開單、判定、核准 ==")
 e, how = eco.issue(ST, PROJ, PROMPT if HAVE_NET else "把 R42 改成 22")
 check("開單 AI-ECO-001 並存快照", how == "issued" and e["id"] == "AI-ECO-001" and e.get("snapshot"))
@@ -101,6 +156,12 @@ check("「好，繼續」沿用同一張", how2 == "continued" and e_again["id"]
 
 ops = eco.classify("Edit", {"file_path": str(FE), "old_string": R42_OLD, "new_string": R42_NEW})
 check("Edit 改 R42 的值 → value 動作", [(o["kind"], o["ref"]) for o in ops] == [("value", "R42")], str(ops))
+_li = fe.find("(pin ", fe.find("(lib_symbols"))
+_lib_old = fe[_li:_li + 60]
+ops_lib = eco.classify("Edit", {"file_path": str(FE), "old_string": _lib_old, "new_string": _lib_old.replace("(pin ", "(pin  ", 1)})
+check("改元件庫圖形（認不出是哪顆元件）→ 不能默默放行", [o["kind"] for o in ops_lib] == ["unknown_write"]
+      and eco.decide({"id": "X", "scope": [{"ref": "R42", "uuids": []}], "actions": ["value"], "readonly": False,
+                      "confirmed": True}, ops_lib)["decision"] == "ask", str(ops_lib))
 d = eco.decide(eco.current(ST), ops)
 check("第一次動手：請工程師確認變更單", d["decision"] == "ask" and d.get("confirm"))
 eco.note_pending(ST, "t1", d)

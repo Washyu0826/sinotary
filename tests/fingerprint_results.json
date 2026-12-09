@@ -7,34 +7,34 @@
  },
  "detection": {
   "5_lines": {
-   "detected": 304,
+   "detected": 301,
    "total": 1000,
-   "rate": 0.304
+   "rate": 0.301
   },
   "10_lines": {
-   "detected": 720,
+   "detected": 723,
    "total": 1000,
-   "rate": 0.72
+   "rate": 0.723
   },
   "32_lines": {
+   "detected": 999,
+   "total": 1000,
+   "rate": 0.999
+  },
+  "100_lines": {
    "detected": 1000,
    "total": 1000,
    "rate": 1.0
-  },
-  "100_lines": {
-   "detected": 998,
-   "total": 1000,
-   "rate": 0.998
   }
  },
  "false_positive": {
   "flagged": 0,
-  "total": 2460,
+  "total": 2860,
   "rate": 0.0
  },
  "speed_ms": {
-  "32_lines": 0.03,
-  "500KB": 4.3,
-  "4MB_pcb": 176.67
+  "32_lines": 0.06,
+  "500KB": 12.17,
+  "4MB_pcb": 277.6
  }
 }

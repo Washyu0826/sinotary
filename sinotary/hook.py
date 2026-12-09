@@ -60,8 +60,12 @@ def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
         return None
     log = agent_log_path(project_dir)
     if event == "UserPromptSubmit":
-        e, how = eco.issue(st, project_dir, str(payload.get("prompt") or ""), pol,
-                           {"session_id": payload.get("session_id"), "prompt_id": payload.get("prompt_id")})
+        try:
+            e, how = eco.issue(st, project_dir, str(payload.get("prompt") or ""), pol,
+                               {"session_id": payload.get("session_id"), "prompt_id": payload.get("prompt_id")})
+        except Exception as ex:  # 開不了單不能默默放行：告訴工程師，並留下紀錄
+            chain.append(log, "EcoIssueFailed", {"error": repr(ex)[:300]})
+            return {"systemMessage": f"⚠ SiNotary 無法開立變更單（{ex!r}"[:200] + "）。這一輪的修改不受變更單約束，請檢查 sinotary doctor。"}
         if not e:
             return None
         if how == "issued":

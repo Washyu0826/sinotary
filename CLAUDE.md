@@ -60,8 +60,8 @@ sinotary doctor
 
 ## 目前狀態
 - 全部只在 Linux 沙箱測過（模擬 agent＋模擬地端）。**Windows、真 Claude Code、真 AMD 都還沒跑過。**
-- Benchmark：10 種情境各 6 次，60/60 判定正確、0 雜訊（`tests/bench_results.json`；含「只靠變更單」與「預算改走地端」）；指紋 32 行偵測 100%、誤判 0/2460。
-- ZK：Groth16 證明約 8 秒（2 核心）、瀏覽器驗證約 0.2 秒；`tests/test_eco.py` 49 項通過（含偽造證明、放寬遮罩被拒絕）。
+- Benchmark：10 種情境各 6 次，60/60 判定正確、0 雜訊（`tests/bench_results.json`；含「只靠變更單」與「預算改走地端」）；指紋（只看內容）32 行偵測約 99.9%、誤判 0/2860；直接讀檔的情況另有「出處」判斷（工具參數指向機密檔就鎖）。
+- ZK：Groth16 證明約 8 秒（2 核心）、瀏覽器驗證約 0.2 秒；`tests/test_eco.py` 75 項通過（含偽造證明、放寬遮罩被拒絕、否定句、引用牆對內容、服務模式不 fail-open）。
 
 ## 接下來要做（依序）
 1. Windows：`sinotary doctor`，逐項修到通過（TPM、ETW 需要系統管理員終端機）

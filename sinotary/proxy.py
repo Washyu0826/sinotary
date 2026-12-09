@@ -324,14 +324,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if bst["on_exceed"] != "onprem":
                 return {"reason": "budget", "session": key, "hits": 0, "files": [], "budget": bst,
                         "error": "budget_exceeded"}
-        reason = "budget" if bst else "fingerprint" if sc["confidential"] else "session_locked"
+        reason = "budget" if bst else (sc.get("by") or "fingerprint") if sc["confidential"] else "session_locked"
         cfg = routing.onprem_config(pol)
         info = {"reason": reason, "session": key, "hits": sc["hits"], "files": sc["files"][:10],
+                "tool_reads": [{k: r[k] for k in ("tool", "term", "how")} for r in sc.get("tool_reads", [])[:5]],
                 "locked_since": (locks.get(key) or {}).get("since"), **({"budget": bst} if bst else {})}
         if not cfg.get("url"):
             return {**info, "error": "no_onprem_endpoint"}
         if sc["confidential"] and key not in locks:
-            routing.lock(state, key, {"files": sc["files"][:10], "hits": sc["hits"]})
+            routing.lock(state, key, {"files": sc["files"][:10], "hits": sc["hits"], "by": sc.get("by"),
+                                      "tool_reads": info["tool_reads"]})
             info["locked_since"] = routing.read_locks(state).get(key, {}).get("since")
             info["lock_started"] = True
         from urllib.parse import urlparse

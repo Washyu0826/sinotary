@@ -38,7 +38,18 @@ def _last_claim(state_dir: Path, payload: dict) -> tuple[str, str]:
 
 def check(project_dir: str | Path, payload: dict) -> dict | None:
     st = project_state_dir(project_dir)
-    snap = schdiff.first_snapshot(st)
+    # 基準：這張變更單開單時的快照（使用者這次下指令的那一刻），不是整個工作階段的第一張。
+    # 否則上一輪已經交代過的修改，會在這一輪被當成「沒說」。
+    snap = None
+    try:
+        from . import eco as eco_mod
+        cur = eco_mod.current(st)
+        if cur and cur.get("snapshot"):
+            snap = eco_mod.eco_dir(st) / "design_snapshots" / cur["snapshot"]
+    except Exception:
+        snap = None
+    if not snap or not snap.exists():
+        snap = schdiff.first_snapshot(st)
     if not snap or not snap.exists():
         return None
     comps = schdiff.diff_components(schdiff.project_components(snap), schdiff.project_components(Path(project_dir)))
@@ -50,12 +61,17 @@ def check(project_dir: str | Path, payload: dict) -> dict | None:
         return None
     lines = []
     for c in comps["removed"]:
-        if c["ref"] in cc["undisclosed"]:
+        if c["ref"] in cc["contradicted"]:
+            lines.append(f"- 你說 {c['ref']} 沒有動，但它（{c.get('value')}）被整顆刪除了（{c.get('file')}）")
+        elif c["ref"] in cc["understated"]:
+            lines.append(f"- 你提到了 {c['ref']}，但沒有說它（{c.get('value')}）被整顆刪除（{c.get('file')}）")
+        elif c["ref"] in cc["undisclosed"]:
             lines.append(f"- {c['ref']}（{c.get('value')}）被整顆刪除（{c.get('file')}）")
     for c in comps["changed"]:
         if c["ref"] in cc["undisclosed"]:
             f = c["fields"].get("value") or c["fields"].get("inst_value")
-            lines.append(f"- {c['ref']} " + (f"數值 {f[0]} → {f[1]}" if f else "有變更") + f"（{c.get('file')}）")
+            lines.append(f"- {c['ref']} " + (f"數值 {f[0]} → {f[1]}" if f else "有變更") + f"（{c.get('file')}）"
+                         + ("——你的回報說它沒有動" if c["ref"] in cc["contradicted"] else ""))
     for c in comps["added"]:
         if c["ref"] in cc["undisclosed"]:
             lines.append(f"- 新增 {c['ref']}（{c.get('value')}）")

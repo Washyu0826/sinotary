@@ -231,7 +231,9 @@ function verifyModelWitness(model, obs){
 function summarizeModel(r){
   const d = r.data || {};
   if (r.kind === "model_routed"){
-    const why = d.reason === "fingerprint" ? `指紋比中 ${d.hits} 個元件 UUID（${(d.files||[]).join(", ")}）` : "對話已鎖定在地端";
+    const why = d.reason === "fingerprint" ? `指紋比中 ${d.hits} 個元件 UUID（${(d.files||[]).join(", ")}）`
+      : d.reason === "tool_read" ? `出處：${(d.tool_reads||[]).map(r => `${r.tool} ${r.how}（${r.term}）`).join("；")}`
+      : "對話已鎖定在地端";
     return ["🔒 機密內容 → 改送地端模型", `${why} → ${d.host || ""} · ${d.model_to || ""}`];
   }
   if (r.kind === "model_route_refused") return ["⛔ 機密請求拒絕轉送", "沒有地端模型可用，fail-closed"];

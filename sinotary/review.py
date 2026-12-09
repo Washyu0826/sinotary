@@ -53,18 +53,51 @@ def facts_from(diff: dict) -> list[dict]:
     return facts
 
 
-def _validate(raw: dict, ids: set[str]) -> tuple[dict, int]:
-    dropped, points = 0, []
+QTY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(Ω|ohm|歐姆|[kKM]Ω?|[pnuµm]F|[pnuµm]H|mA|uA|µA|A|mV|V|MHz|GHz|kHz|dB)(?![A-Za-z])")
+
+
+def _norm_qty(num: str, unit: str) -> str:
+    u = unit.replace("ohm", "Ω").replace("歐姆", "Ω").replace("µ", "u")
+    return f"{float(num):g}{u.rstrip('Ω') if u in ('kΩ', 'KΩ', 'MΩ') else u}".lower()
+
+
+def _ungrounded(text: str, facts_text: str) -> list[str]:
+    """句子裡的元件編號、帶單位的數值，必須出現在它引用的事實裡。回傳對不上的部分。"""
+    from .schdiff import refs_in_text
+    bad = sorted(refs_in_text(text) - refs_in_text(facts_text))
+    have = {_norm_qty(n, u) for n, u in QTY_RE.findall(facts_text)}
+    bare = set(re.findall(r"\d+(?:\.\d+)?", facts_text))
+    for n, u in QTY_RE.findall(text):
+        # 事實常寫成「由 18 改為 22」不帶單位：數字本身出現在事實裡也算
+        if _norm_qty(n, u) not in have and n not in bare:
+            bad.append(f"{n}{u}")
+    return bad
+
+
+def _validate(raw: dict, ids: set[str], facts: list[dict] | None = None) -> tuple[dict, int]:
+    """引用牆：沒有引用、引用不存在的事實、或內容對不上引用的事實（編號／數值是編出來的），整句刪掉。"""
+    by_id = {f["id"]: f["text"] for f in facts or []}
+    dropped, points, rejected = 0, [], []
     for p in raw.get("points") or []:
         text = str(p.get("text", "")).strip()
         cited = set(re.findall(r"\[(N\d+)\]", text)) | set(p.get("refs") or [])
         if not cited or not cited <= ids:
             dropped += 1
+            rejected.append({"text": text[:200], "why": "沒有引用或引用不存在的事實"})
             continue
+        if by_id:
+            bad = _ungrounded(re.sub(r"\[N\d+\]", "", text), " ".join(by_id[c] for c in cited))
+            if bad:
+                dropped += 1
+                rejected.append({"text": text[:200], "why": "引用的事實裡沒有：" + "、".join(bad)})
+                continue
         points.append({"text": text, "refs": sorted(cited)})
     summary = str(raw.get("summary", "")).strip()
+    if by_id and summary and _ungrounded(summary, " ".join(by_id.values())):
+        rejected.append({"text": summary[:200], "why": "結論提到事實裡沒有的元件或數值"})
+        summary = ""
     risk = raw.get("risk") if raw.get("risk") in ("high", "medium", "low") else None
-    return {"summary": summary, "risk": risk, "points": points}, dropped
+    return {"summary": summary, "risk": risk, "points": points, "rejected": rejected}, dropped
 
 
 def _ask_onprem(facts: list[dict], claim: dict | None, cfg: dict, timeout: float = 120) -> tuple[dict, dict]:
@@ -101,7 +134,7 @@ def review(diff: dict | None, claim: dict | None, pol: dict | None = None, use_l
         return out
     try:
         raw, meta = _ask_onprem(facts, claim, cfg)
-        res, dropped = _validate(raw, {f["id"] for f in facts})
+        res, dropped = _validate(raw, {f["id"] for f in facts}, facts)
         out.update(res)
         out.update({"generated_by": f"onprem:{meta.get('model')}", "dropped_uncited": dropped,
                     "attest": meta.get("attest")})

@@ -19,7 +19,13 @@ def load_slots(state_dir: str | Path) -> dict[str, int]:
 
 
 def snapshot_dir(state_dir: str | Path, key: str) -> Path:
-    return Path(state_dir) / "design_snapshots" / key
+    p = Path(state_dir) / "design_snapshots" / key
+    if not p.exists():  # 服務模式：開單快照由 hook 存在專案的 .sinotary/eco/（見 eco.eco_dir）
+        from .eco import eco_dir
+        alt = eco_dir(state_dir) / "design_snapshots" / key
+        if alt.exists():
+            return alt
+    return p
 
 
 def commit_snapshot(state_dir: str | Path, key: str) -> dict | None:

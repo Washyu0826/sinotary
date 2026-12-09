@@ -5,6 +5,8 @@
   `sinotary init` 時把機密檔裡的 UUID 全部收進指紋索引（只存雜湊，不存原文）。
   代理層在轉送前掃描請求內容：同一個請求裡出現 ≥ MIN_HITS 個機密 UUID，就判定這個請求帶著機密內容。
   不管 agent 是用 Read、cat、MCP 工具，還是複製貼上讀到的，都逃不掉。
+  第二道：出處。內容被改寫（只 grep 欄位、base64、匯出成別的格式）時 UUID 比不中，
+  但讀它的那個工具呼叫，參數裡寫著機密檔的路徑 → 那筆結果一樣算機密（design_tool_reads）。
 
 一旦某段對話碰過機密，整段對話鎖定在地端（對話歷史每次都會重送，之後的請求本來就都帶著機密）。
 地端連不上時 fail-closed：寧可讓 agent 停下來，也絕不退回雲端。
@@ -22,6 +24,8 @@ import urllib.request
 from pathlib import Path
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+UUID_BARE_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")  # 去掉連字號的 UUID
+LIST_ONLY_TOOLS = {"Glob", "LS"}  # 只回傳檔名、不回傳內容的工具
 DEFAULT_CONFIDENTIAL = ["*.kicad_sch", "*.kicad_pcb", "*.kicad_sym", "*.kicad_mod", "*.net", "*.sch", "*.brd"]
 MIN_HITS = 2          # 一個請求裡要比中幾個機密 UUID 才算（UUID 是隨機產生的，比中兩個幾乎不可能是巧合）
 MIN_COORD_HITS = 6    # 或比中幾組 PCB 高精度座標（銅箔、走線的位置，每塊板子都不一樣）
@@ -129,6 +133,88 @@ def _decoded_views(body: bytes) -> list[str]:
     return views
 
 
+def _dashed(h: str) -> str:
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
+_TERMS_CACHE: dict[int, re.Pattern | None] = {}
+
+
+def _design_terms(idx: dict) -> re.Pattern | None:
+    """指向機密設計檔的字詞：副檔名、檔名、所在資料夾（相對路徑）。"""
+    key = id(idx)
+    if key in _TERMS_CACHE:
+        return _TERMS_CACHE[key]
+    terms = set()
+    for pat in idx.get("patterns") or DEFAULT_CONFIDENTIAL:
+        ext = pat.lstrip("*")
+        if ext.startswith(".") and len(ext) >= 5:   # .kicad_sch、.kicad_pcb…（.sch／.net 太短，只靠檔名）
+            terms.add(re.escape(ext))
+    for f in idx.get("files") or []:
+        rel = f["path"]
+        terms.add(re.escape(rel.rsplit("/", 1)[-1]))
+        parts = rel.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            terms.add(re.escape("/".join(parts[:i])))
+            terms.add(re.escape("\\".join(parts[:i])))
+    if not terms:
+        _TERMS_CACHE[key] = None
+        return None
+    rx = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(terms, key=len, reverse=True)) + r")(?![\w-])", re.I)
+    _TERMS_CACHE[key] = rx
+    return rx
+
+
+def _text_of(c) -> str:
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(_text_of(x) for x in c)
+    if isinstance(c, dict):
+        return _text_of(c.get("text") or c.get("content") or "")
+    return ""
+
+
+def design_tool_reads(body: bytes, idx: dict | None) -> list[dict]:
+    """出處判斷：對話裡哪些工具呼叫碰過機密設計檔。
+
+    內容指紋可以被改寫繞過（只 grep 料表欄位、去掉 UUID 的連字號、base64、kicad-cli 匯出成別的格式）。
+    但不管輸出長什麼樣，那個工具呼叫「讀的是誰」寫在呼叫參數裡、或出現在結果的檔名裡。
+    所以：工具參數指向機密檔／資料夾，或結果裡出現機密檔名（例如 grep -r 的輸出），它的結果就算機密。
+    只回傳檔名的工具（Glob）不算。寧可多鎖：多鎖只是改走地端，少鎖是機密上雲。
+    """
+    rx = _design_terms(idx or {})
+    if rx is None:
+        return []
+    try:
+        msgs = json.loads(body or b"{}").get("messages") or []
+    except (ValueError, AttributeError):
+        return []
+    uses: dict[str, dict] = {}
+    results: dict[str, str] = {}
+    for m in msgs:
+        for b in (m.get("content") if isinstance(m, dict) and isinstance(m.get("content"), list) else []):
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("id"):
+                uses[b["id"]] = {"name": b.get("name"), "input": json.dumps(b.get("input") or {}, ensure_ascii=False)}
+            elif b.get("type") == "tool_result" and b.get("tool_use_id"):
+                results[b["tool_use_id"]] = _text_of(b.get("content"))
+    out = []
+    for tid, res in results.items():
+        u = uses.get(tid)
+        if not u or u["name"] in LIST_ONLY_TOOLS:
+            continue
+        m = rx.search(u["input"].replace("\\\\", "\\"))
+        how = "參數指向機密設計檔" if m else None
+        if not m:
+            m = rx.search(res)
+            how = "結果裡出現機密設計檔" if m else None
+        if m:
+            out.append({"tool_use_id": tid, "tool": u["name"], "term": m.group(0), "how": how})
+    return out
+
+
 def scan(body: bytes, idx: dict | None) -> dict:
     """回傳 {'hits': 比中的 UUID 數, 'files': 來自哪些機密檔, 'confidential': bool}。"""
     if not idx or not idx.get("fingerprints"):
@@ -137,7 +223,7 @@ def scan(body: bytes, idx: dict | None) -> dict:
     seen: dict[str, str] = {}
     cseen: dict[str, str] = {}
     for v in _decoded_views(body):
-        for u in UUID_RE.findall(v):
+        for u in UUID_RE.findall(v) + [_dashed(x) for x in UUID_BARE_RE.findall(v)]:
             h = _h(u)
             if h in fps:
                 seen[h] = fps[h]
@@ -148,7 +234,9 @@ def scan(body: bytes, idx: dict | None) -> dict:
                     cseen[h] = cfp[h]
     files = sorted(set(seen.values()) | set(cseen.values()))
     conf = len(seen) >= idx.get("min_hits", MIN_HITS) or len(cseen) >= idx.get("min_coord_hits", MIN_COORD_HITS)
-    return {"hits": len(seen), "coord_hits": len(cseen), "files": files, "confidential": conf}
+    reads = design_tool_reads(body, idx)
+    return {"hits": len(seen), "coord_hits": len(cseen), "files": files, "tool_reads": reads[:10],
+            "confidential": conf or bool(reads), "by": "fingerprint" if conf else "tool_read" if reads else None}
 
 
 # ---------- 對話鎖定 ----------

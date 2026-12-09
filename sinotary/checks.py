@@ -8,6 +8,7 @@
   ROUTE_BYPASS      鎖定後，作業系統證人看到這台電腦直接連到 Anthropic（繞過代理把機密送出去）
   ONPREM_ATTEST_BAD 地端硬體自述簽章不通過或不是釘選的金鑰
   ECO_ISSUED        開了哪張 AI 變更單（範圍、允許的動作）
+  ECO_PROMPT_UNVERIFIED  模型證人沒看到開單依據的那句使用者指令（變更單可能被改寫）
   ECO_BLOCKED       超出變更單的動作被擋下（不靠偵測注入）
   ECO_AMENDED       工程師核准了變更申請，已追加到變更單
   ECO_VIOLATION     電路的實際變更超出變更單（監看模式，或有人繞過 hook 直接改檔）
@@ -189,6 +190,13 @@ def _eco_checks(rep, design: dict | None, out: dict) -> None:
                 f"產生；任務類型：{'＋'.join(e.get('task', []))}。"
                 + ("模型證人也確認這句話是使用者自己打的。" if it.get("prompt_seen_by_model_witness") else "")
                 + ("工程師已確認。" if e.get("confirmed") else ""), [it["issued_ref"]])
+        if it.get("prompt_seen_by_model_witness") is False:
+            # 模型代理看過這張單底下的請求，卻從沒在使用者自己打的文字裡看到開單依據的那句話：
+            # 變更單可能不是從使用者的話產生的（被改寫、偽造，或由子 agent 轉述的指令開出）
+            rep.add("MEDIUM", "ECO_PROMPT_UNVERIFIED", f"{eid} 的開單依據無法由模型證人確認",
+                    "變更單記載的使用者指令雜湊，沒有出現在送給模型的任何使用者文字裡。"
+                    "可能是變更單被改寫，或指令不是使用者在這段對話裡親自輸入的。請以工程師的確認為準。",
+                    [it["issued_ref"]])
         denied = [d for d in it["decisions"] if d.get("decision") == "deny"]
         hard = [d for d in denied if d.get("enforced")]
         if hard:

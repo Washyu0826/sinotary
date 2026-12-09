@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -300,8 +301,51 @@ def render(eco: dict, short: bool = False) -> str:
 
 # ---------- 狀態 ----------
 
+_DIR_CACHE: dict[str, Path] = {}
+
+
+def eco_dir(state_dir: str | Path) -> Path:
+    """變更單與開單快照放哪裡。
+
+    一般模式：觀察者資料夾（state_dir）。
+    服務模式：觀察者資料夾（ProgramData 底下）一般使用者唯讀，hook 寫不進去。以前寫入失敗會被吞掉
+    → 沒有變更單 → 所有修改放行（fail-open）。現在 hook（使用者身分）與觀察者（SYSTEM）都改用
+    專案裡的 .sinotary/eco/：兩邊都找得到；agent 對 .sinotary/ 的寫入本來就會被政策擋下。
+    其他寫不進去的情況退到 ~/.sinotary/eco/<專案>，總之不能因為寫不進去就沒有變更單。
+    """
+    sd = Path(state_dir)
+    key = str(sd)
+    if key in _DIR_CACHE:
+        return _DIR_CACHE[key]
+    out = None
+    try:
+        from .paths import service_home
+        sh = service_home()
+        if sh and sd.resolve().is_relative_to(sh.resolve()):
+            proj = json.loads((sh / "service.json").read_text(encoding="utf-8"))["projects"].get(sd.name)
+            if proj:
+                out = Path(proj) / ".sinotary" / "eco"
+    except (OSError, ValueError, KeyError, TypeError):
+        out = None
+    candidates = ([out] if out else []) + [sd, Path.home() / ".sinotary" / "eco" / sd.name]
+    for c in candidates:
+        try:
+            c.mkdir(parents=True, exist_ok=True)
+            probe = c / f".eco_probe_{os.getpid()}"
+            probe.write_text("x", encoding="utf-8")
+            probe.unlink()
+            out = c
+            break
+        except OSError:
+            continue
+    else:
+        out = sd  # 全部寫不進去：讓 issue() 拋錯，hook 會告訴工程師（不默默放行）
+    _DIR_CACHE[key] = out
+    return out
+
+
 def _path(state_dir: str | Path) -> Path:
-    return Path(state_dir) / "eco.json"
+    return eco_dir(state_dir) / "eco.json"
 
 
 def load(state_dir: str | Path) -> dict:
@@ -346,7 +390,7 @@ def _design_facts(state_dir: Path, base: Path) -> tuple[dict, dict | None]:
 def issue(state_dir: str | Path, project_dir: str | Path, prompt: str, pol: dict | None = None,
           meta: dict | None = None) -> tuple[dict | None, str]:
     """UserPromptSubmit 時呼叫。回傳 (變更單, "issued"|"continued"|"none")。"""
-    state_dir = Path(state_dir)
+    state_dir = eco_dir(state_dir)
     if not schdiff.design_files(Path(project_dir)):
         return None, "none"  # 不是電路專案
     st = load(state_dir)
@@ -456,9 +500,14 @@ def classify(tool_name: str | None, tool_input: dict) -> list[dict]:
             ops.append({"kind": "move", "what": "PCB 佈局變更", "ref": None, "uuid": None})
         return ops
     try:
-        return _sch_ops(cur, new, Path(path).name)
+        ops = _sch_ops(cur, new, Path(path).name)
     except Exception:
         return [{"kind": "unknown_write", "what": f"無法解析對 {Path(path).name} 的修改"}]
+    if not ops and cur != new:
+        # 檔案變了，但認不出是哪一顆元件的哪個動作（例如改元件庫圖形、電源符號、文字）：不能默默放行
+        ops.append({"kind": "unknown_write", "what": f"{Path(path).name} 有 SiNotary 認不出的修改", "ref": None,
+                    "uuid": None})
+    return ops
 
 
 # ---------- 判定 ----------

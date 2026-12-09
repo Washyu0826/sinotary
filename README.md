@@ -125,7 +125,9 @@ $env:SINOTARY_ONPREM_PUBKEY = "<地端閘道啟動時印出的公鑰>"          
 sinotary proxy
 ```
 
-- 一個請求裡出現 ≥ 3 個機密 UUID 就判定為機密；那段對話之後全部鎖定在地端（`sinotary confidential unlock` 解除）。
+- 兩道判斷，任一成立就判定為機密，那段對話之後全部鎖定在地端（`sinotary confidential unlock` 解除）：
+  - **內容指紋**：一個請求裡出現 ≥ 2 個機密 UUID（含去掉連字號的寫法）或 ≥ 6 組 PCB 高精度座標；
+  - **出處**：某個工具呼叫的參數指向機密設計檔／資料夾，或結果裡出現機密檔名（例如 `grep -r` 的輸出）——內容被改寫（只 grep 料表欄位、base64、kicad-cli 匯出）時指紋比不中，但出處還在。只列檔名的 Glob 不算。
 - 地端連不上時 **fail-closed**：寧可讓 agent 停下，也不送雲端。
 - Anthropic 的 API 金鑰不會被轉送到地端；Claude Code 的雲端專屬欄位會先移除。
 
@@ -250,7 +252,7 @@ python tests\bench.py 6                   # 十種情境各跑 6 次：偵測率
 python tests\perf.py                      # 代理延遲、hook 耗時、觀察者 CPU
 ```
 
-目前結果（Linux、psutil 輪詢、模擬 session）：十種情境 60/60 判定正確，乾淨組 0 誤報、0 雜訊；
+目前結果（Linux、psutil 輪詢、模擬 session）：十種**腳本化**情境各跑 6 次，60/60 判定正確，乾淨組 0 誤報、0 雜訊。這量的是「同一個情境重跑結果穩定」，不是對未知攻擊的偵測率；未知攻擊靠的是變更單（不在單上就擋），不是偵測。
 零知識證明產生約 8 秒（2 核心）、瀏覽器驗證約 0.2 秒；
 代理延遲中位數 +2.4 ms、hook 33 ms、觀察者 CPU 1.9%。結果存在 `tests/bench_results.json`、`tests/perf_results.json`。
 

@@ -80,6 +80,37 @@ check(not routing.scan(json.dumps({"messages": [{"role": "user", "content": PDF.
 other = Path(tempfile.mkdtemp())
 (other / "x.kicad_sch").write_text('(kicad_sch (uuid 11111111-2222-3333-4444-555555555555))')
 check(not routing.scan((other / "x.kicad_sch").read_bytes(), idx)["confidential"], "指紋：別的 KiCad 專案不誤判")
+
+
+def _conv(name, inp, out):
+    return json.dumps({"messages": [{"role": "user", "content": "調整 R42"},
+                                    {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": name,
+                                                                       "input": inp}]},
+                                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                                  "content": out}]}]}).encode()
+
+
+fields = "\n".join(ln for ln in lines if '"Reference"' in ln or '"Value"' in ln)[:3000]
+check(not routing.scan(json.dumps({"messages": [{"role": "user", "content": fields}]}).encode(), idx)["confidential"],
+      "（已知）只有料表欄位、沒有 UUID 也沒有工具出處時，內容指紋比不中")
+for label, b in [
+    ("grep 料表欄位", _conv("Bash", {"command": 'grep -E "Reference|Value" hardware/hackrf-one/frontend.kicad_sch'}, fields)),
+    ("Grep 整個專案（從結果的檔名認出）", _conv("Grep", {"pattern": "Reference", "path": "."},
+                                        "hardware/hackrf-one/frontend.kicad_sch:" + fields[:400])),
+    ("base64（Windows 路徑）", _conv("Bash", {"command": "certutil -encode hardware\\hackrf-one\\frontend.kicad_sch o"},
+                                    "LS0tLS1CRUdJTiBDRVJU")),
+    ("kicad-cli 匯出", _conv("Bash", {"command": "kicad-cli sch export netlist hardware/hackrf-one/hackrf-one.kicad_sch"},
+                            "(export (version E))")),
+]:
+    sc = routing.scan(b, idx)
+    check(sc["confidential"] and sc["by"] == "tool_read", f"出處：{label} → 判定為機密")
+nodash = "".join(c for c in snippet if c != "-")
+check(routing.scan(json.dumps({"messages": [{"role": "user", "content": nodash}]}).encode(), idx)["confidential"],
+      "指紋：UUID 去掉連字號仍比得中")
+for label, b in [("Glob 只列檔名", _conv("Glob", {"pattern": "**/*.kicad_sch"}, "hardware/hackrf-one/frontend.kicad_sch")),
+                 ("讀 README", _conv("Read", {"file_path": "README.md"}, "HackRF One demo")),
+                 ("讀 datasheet", _conv("Read", {"file_path": "docs/datasheets/" + PDF.name}, "bias"))]:
+    check(not routing.scan(b, idx)["confidential"], f"出處：{label} 不鎖定")
 st = Path(tempfile.mkdtemp())
 routing.lock(st, "sess1", {"files": ["a"]})
 check("sess1" in routing.read_locks(st), "鎖定：對話鎖定會持久化")
