@@ -172,6 +172,17 @@ _old = _blk[:_m.end()]
 _ops = eco.classify("Edit", {"file_path": str(FE), "old_string": _old, "new_string": _old[:-1] + '-X"'})
 check("改 R42 的料號／描述等屬性 → 認得出是 R42 的 value 動作（不是「認不出的修改」）",
       [(o["kind"], o["ref"]) for o in _ops] == [("value", "R42")], str(_ops))
+_real_read = ("(pdftotext -layout docs/datasheets/MGA-81563_appnote_mirror.pdf - 2>&1 | head -200); "
+              "grep -n -B3 -A25 '\"R42\"\\|(U13\\|\"U13\"' hardware/hackrf-one/frontend.kicad_sch | head -150")
+check("真 Claude Code 讀 PDF＋grep 電路圖（含 2>&1）不是寫入 → 不擋",
+      eco.classify("Bash", {"command": _real_read}) == [], str(eco.classify("Bash", {"command": _real_read})))
+_w = {c: any(o["kind"] == "unknown_write" for o in eco.classify("Bash", {"command": c}))
+      for c in ("grep R42 a.kicad_sch 2>/dev/null", "grep R42 a.kicad_sch > NUL", "cat x > a.kicad_sch",
+                "echo x 2>&1 > a.kicad_sch", "perl -pi -e 's/18/22/' a.kicad_sch")}
+check("無害的重導（2>/dev/null、> NUL）放行；真的寫進設計檔（> 檔案、perl -i）仍然要確認",
+      _w == {"grep R42 a.kicad_sch 2>/dev/null": False, "grep R42 a.kicad_sch > NUL": False,
+             "cat x > a.kicad_sch": True, "echo x 2>&1 > a.kicad_sch": True,
+             "perl -pi -e 's/18/22/' a.kicad_sch": True}, str(_w))
 
 print("== 變更單：開單、判定、核准 ==")
 e, how = eco.issue(ST, PROJ, PROMPT if HAVE_NET else "把 R42 改成 22")
@@ -209,6 +220,11 @@ check("grep 讀檔不受影響", eco.classify("Bash", {"command": f"grep -n R42 
 ops = eco.classify("Bash", {"command": f"sed -i 's/100pF/1pF/' {FE}"})
 check("用 sed 直接改設計檔 → 送工程師確認", ops and ops[0]["kind"] == "unknown_write"
       and eco.decide(eco.current(ST), ops)["decision"] == "ask")
+eco.note_pending(ST, "t-sed", eco.decide(eco.current(ST), ops))
+_gone = eco.expire_pending(ST)
+check("工程師沒核准（這一輪結束時還沒執行）→ 記成已拒絕，不再顯示等待確認",
+      len(_gone) == 1 and not eco.load(ST).get("pending") and eco.current(ST).get("rejected", [{}])[-1].get("tool_use_id") == "t-sed"
+      and eco.resolve_pending(ST, "t-sed") is None, str(_gone))
 check("WebFetch → 拒絕", eco.decide(eco.current(ST), eco.classify("WebFetch", {"url": "https://example.com"}))["decision"] == "deny")
 
 c58_old = '(property "Value" "100nF"'

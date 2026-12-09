@@ -190,7 +190,7 @@ def _find_kicad_cli() -> str | None:
     if exe:
         return exe
     # 任何已安裝的版本（KiCad 7 以上），新版優先。
-    # 全機安裝：C:\Program Files\KiCad\<版本>in；只裝給目前使用者（winget 預設）：%LOCALAPPDATA%\Programs\KiCad\<版本>in
+    # 全機安裝：C:\Program Files\KiCad\<版本>\bin；只裝給目前使用者（winget 預設）：%LOCALAPPDATA%\Programs\KiCad\<版本>\bin
     bases = [os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"]
     if os.environ.get("LOCALAPPDATA"):
         bases.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs"))

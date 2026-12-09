@@ -116,6 +116,7 @@ def eco_state(proj: str) -> dict | None:
             "confirmed_ts": cur.get("confirmed_ts"), "issued_ts": cur.get("ts"),
             "pending_requests": [{k: r.get(k) for k in ("ref", "kind", "what", "why")} for r in requests][:10],
             "amendments": len(cur.get("amendments") or []),
+            "rejected": [{k: r.get(k) for k in ("ref", "kind", "what", "ts")} for r in (cur.get("rejected") or [])][-5:],
             "note": "核准只能在 Claude Code 的確認視窗由人按下；儀表板是唯讀的，AI 用網路請求也無法替自己核准。"}
 
 

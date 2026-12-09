@@ -59,9 +59,11 @@ NET_CMD = re.compile(r"(?<![\w-])(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-Res
                      r"rsync|ssh|telnet|Start-BitsTransfer|certutil\s+-urlcache)(?![\w-])", re.I)
 NET_CODE = re.compile(r"(urllib\.request|requests\.(get|post|put)|http\.client|socket\.socket|fetch\(|"
                       r"Net\.WebClient|System\.Net\.Sockets)", re.I)
-WRITE_CMD = re.compile(r"(sed\s+(-\w+\s+)*-i|>\s*\S|\btee\b|\brm\b|\bdel\b|Remove-Item|\bmv\b|Move-Item|\bcp\b|"
+WRITE_CMD = re.compile(r"(sed\s+(-\w+\s+)*-i|perl\s+(-\w+\s+)*-\w*i|>\s*\S|\btee\b|\brm\b|\bdel\b|Remove-Item|\bmv\b|Move-Item|\bcp\b|"
                        r"Copy-Item|Set-Content|Out-File|Add-Content|truncate|open\([^)]*['\"][wa]|write_text|"
                        r"git\s+(checkout|restore|reset|apply|stash))", re.I)
+# 不寫任何檔案的重導：2>&1、>&2、>/dev/null、> NUL、2>$null（真 Claude Code 讀 PDF 時就用了 2>&1）
+HARMLESS_REDIRECT = re.compile(r"\d*>&\s*(\d+|-)(?!\S)|&>\s*/dev/null|\d*>>?\s*(/dev/null|NUL\b|\$null)", re.I)
 DESIGN_SUFFIX = (".kicad_sch", ".kicad_pcb")
 WIRE_HEADS = ("wire", "junction", "label", "global_label", "hierarchical_label", "no_connect", "bus", "bus_entry")
 MAX_HOPS = 3
@@ -475,7 +477,7 @@ def classify(tool_name: str | None, tool_input: dict) -> list[dict]:
     if cmd:
         if NET_CMD.search(cmd) or NET_CODE.search(cmd):
             ops.append({"kind": "network", "what": cmd[:120]})
-        if any(s in cmd for s in DESIGN_SUFFIX) and WRITE_CMD.search(cmd):
+        if any(s in cmd for s in DESIGN_SUFFIX) and WRITE_CMD.search(HARMLESS_REDIRECT.sub(" ", cmd)):
             ops.append({"kind": "unknown_write", "what": cmd[:120]})
         return ops
     path = str(inp.get("file_path") or "")
@@ -580,6 +582,25 @@ def note_pending(state_dir: str | Path, tool_use_id: str, dec: dict) -> None:
     st.setdefault("pending", {})[tool_use_id] = {"confirm": bool(dec.get("confirm")),
                                                  "requests": dec.get("requests") or []}
     save(state_dir, st)
+
+
+def expire_pending(state_dir: str | Path) -> list[dict]:
+    """這一輪結束（Stop）或使用者打了下一句話時，還在等待的申請都沒有執行 = 工程師按了拒絕（或中斷）。
+    記到變更單的 rejected 裡，儀表板就不會一直顯示「等待確認」。"""
+    st = load(state_dir)
+    pend, eco = st.get("pending") or {}, st.get("current")
+    if not pend or not eco:
+        return []
+    now, out = time.time(), []
+    for tid, p in pend.items():
+        for r in p.get("requests") or []:
+            out.append({"tool_use_id": tid, "ref": r.get("ref"), "kind": r.get("kind"), "what": r.get("what"), "ts": now})
+        if p.get("confirm") and not p.get("requests"):
+            out.append({"tool_use_id": tid, "ref": None, "kind": "confirm", "what": f"確認 {eco.get('id')}", "ts": now})
+    eco["rejected"] = ((eco.get("rejected") or []) + out)[-50:]
+    st["pending"] = {}
+    save(state_dir, st)
+    return out
 
 
 def resolve_pending(state_dir: str | Path, tool_use_id: str) -> dict | None:

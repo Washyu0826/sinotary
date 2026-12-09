@@ -49,7 +49,7 @@ def _observer_alive(project_dir: str, max_age_s: float) -> bool:
 
 
 def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
-    if event not in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+    if event not in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
         return None
     from . import eco, policy
     from .paths import project_state_dir
@@ -59,6 +59,14 @@ def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
     if mode == "off":
         return None
     log = agent_log_path(project_dir)
+    if event in ("Stop", "UserPromptSubmit"):
+        # 上一輪還在等的申請沒有執行：工程師拒絕了（或中斷）
+        gone = eco.expire_pending(st)
+        if gone:
+            cur = eco.current(st) or {}
+            chain.append(log, "EcoRequestsRejected", {"eco_id": cur.get("id"), "requests": gone[:20]})
+        if event == "Stop":
+            return None
     if event == "UserPromptSubmit":
         try:
             e, how = eco.issue(st, project_dir, str(payload.get("prompt") or ""), pol,

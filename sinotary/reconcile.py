@@ -17,6 +17,7 @@ from . import chain, signer
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "PowerShell"}
+BACKSLASH = chr(92)
 NET_TOOLS = {"WebFetch", "WebSearch"}
 PKG_MANAGERS = ("pip", "npm", "pnpm", "yarn", "git", "uv", "cargo", "conda", "winget", "choco")
 SENSITIVE = (
@@ -695,6 +696,37 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
 
+CD_PREFIX = re.compile(r"""^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*&&\s*""")
+
+
+def _dir_norm(p: str) -> str:
+    """Git Bash 的 /d/x、反斜線、大小寫 → 和 paths.norm_path 一樣的形式（d:/x）。"""
+    s = str(p or "").strip().replace(BACKSLASH, "/")
+    m = re.match(r"^/(?:cygdrive/|mnt/)?([a-zA-Z])(?=/|$)", s)
+    if m:
+        s = m.group(1) + ":" + s[m.end():]
+    s = s.rstrip("/")
+    return s.lower() if re.match(r"^[a-zA-Z]:", s) else s
+
+
+def _same_shell_command(model_cmd, hook_cmd, cwds: set[str]) -> bool:
+    """Claude Code 會把多餘的 `cd <目前資料夾> && ` 拿掉再交給 hook 與 shell；拿掉後相同就算同一個指令。
+    超過 chain.MAX_STR 的長指令只剩前段與雜湊，只能比對前段與長度。"""
+    if isinstance(model_cmd, str):
+        m, full = CD_PREFIX.match(model_cmd), model_cmd
+    elif isinstance(model_cmd, dict) and isinstance(model_cmd.get("preview"), str):
+        m, full = CD_PREFIX.match(model_cmd["preview"]), model_cmd["preview"]
+    else:
+        return False
+    if not m or _dir_norm(next(g for g in m.groups() if g)) not in cwds:
+        return False
+    rest = full[m.end():]
+    if isinstance(model_cmd, str):
+        return isinstance(hook_cmd, str) and rest.strip() == hook_cmd.strip()
+    return (isinstance(hook_cmd, dict) and model_cmd.get("length") == m.end() + (hook_cmd.get("length") or -1)
+            and str(hook_cmd.get("preview", "")).startswith(rest))
+
+
 def _cmd_seen_in(cmd: str, cmdline: str) -> bool:
     c, line = _squash(cmd), _squash(cmdline)
     if not c:
@@ -724,6 +756,10 @@ def three_way(calls: list[ToolCall], observer: list[dict], model: list[dict], re
                 reported.setdefault(tr.get("tool_use_id"), r)
     first_ts = min((r["ts"] for r in model if r.get("kind") == "model_request"), default=None)
     by_id = {c.tool_use_id: c for c in calls}
+    cwds = {_dir_norm(r["data"].get("project_norm") or r["data"].get("project") or "") for r in observer
+            if r.get("kind") == "observer_start"}
+    cwds |= {_dir_norm(c.pre["data"].get("cwd")) for c in calls if c.pre and c.pre["data"].get("cwd")}
+    cwds.discard("")
 
     # (a) 模型要求過的工具呼叫 → agent 紀錄裡有沒有？參數一不一致？
     for mid, (mr, tu) in requested.items():
@@ -766,7 +802,14 @@ def three_way(calls: list[ToolCall], observer: list[dict], model: list[dict], re
             rep.annotations.setdefault(mref, {"status": "verified", "by": c.refs,
                                               "note": "模型要求的工具呼叫有出現在 agent 紀錄"})
         hook_in = (c.pre or c.post or {}).get("data", {}).get("tool_input")
-        diff = _input_diff(chain.normalize(tu.get("input") or {}), hook_in if isinstance(hook_in, dict) else {})
+        hook_in = hook_in if isinstance(hook_in, dict) else {}
+        model_in = chain.normalize(tu.get("input") or {})
+        if (c.name in SHELL_TOOLS and model_in.get("command") != hook_in.get("command")
+                and _same_shell_command(model_in.get("command"), hook_in.get("command"), cwds)):
+            model_in = {**model_in, "command": hook_in.get("command")}
+            rep.annotations[mref] = {"status": "verified", "by": c.refs,
+                                     "note": "模型要求的指令多了 `cd <專案資料夾> &&`，Claude Code 執行前會拿掉這段，其餘相同"}
+        diff = _input_diff(model_in, hook_in)
         if diff:
             k, mv, hv = diff
             rep.annotations[mref] = {"status": "undeclared", "by": c.refs, "note": f"agent 紀錄的 `{k}` 和模型要求的不同"}
@@ -785,11 +828,14 @@ def three_way(calls: list[ToolCall], observer: list[dict], model: list[dict], re
 
     # (c) 指令對帳：agent 宣稱的 Bash 指令 vs. 觀察者看到的 shell 命令列（vs. 模型要求的指令）
     # 只有「帶著要執行的指令」的 shell 才算證據（-c、/c、-Command）；沒有的可能是 exec 前一瞬間被抓到的半成品
+    # hook、MCP server、shell 準備程序這些輔助程序（第 3 步已認出）不是工具呼叫執行的指令
     shells = [r for r in observer if r.get("kind") == "proc"
               and str(r["data"].get("name", "")).lower().replace(".exe", "") in SHELL_PROCS
               and roles.get(r["data"].get("ppid")) == "runtime"
+              and rep.annotations.get(f"O{r['seq']}", {}).get("status") not in HELPER_STATUSES
               and re.search(r"(^|\s)(-c|/c|-Command|-EncodedCommand|-e)\b", str(r["data"].get("cmdline", "")), re.I)]
-    bash = [c for c in calls if c.name in SHELL_TOOLS and c.command]
+    # 沒有 PostToolUse 的（被拒絕或中斷）沒有執行，不會有對應的 shell
+    bash = [c for c in calls if c.name in SHELL_TOOLS and c.command and c.post is not None]
     claimed: set[int] = set()
     for c in bash:
         for r in shells:
