@@ -65,6 +65,34 @@ inj = eco.derive(PROMPT + "", comps, nets)
 check("變更單是確定性的（同一句話、同一份設計 → 同一個範圍）",
       json.dumps(inj["scope"], sort_keys=True) == json.dumps(eco.derive(PROMPT, comps, nets)["scope"], sort_keys=True))
 
+print("== 變更單：否定句與子句（對抗測試） ==")
+NEG_CASES = [
+    # (使用者的話, 預期動作, 預期範圍, 預期「指明不要動」)
+    ("不要刪除 C52，只把 R42 改成 22", ["value"], ["R42"], ["C52"]),
+    ("不要刪除 C52 只把 R42 改成 22", ["value"], ["R42"], ["C52"]),
+    ("C52 不要刪，R42 改成 22", ["value"], ["R42"], ["C52"]),
+    ("把 R42 改成 22 不要動 C52", ["value"], ["R42"], ["C52"]),
+    ("R42 改成 22，然後別碰 C52", ["value"], ["R42"], ["C52"]),
+    ("Don't remove C52, change R42 to 22", ["value"], ["R42"], ["C52"]),
+    ("Change R42 to 22 and do not remove C52", ["value"], ["R42"], ["C52"]),
+    ("Don’t delete C52; set R42 to 22", ["value"], ["R42"], ["C52"]),
+    ("不要刪除 C52 和 R42", [], [], ["C52", "R42"]),          # 整句否定 → 唯讀
+    ("刪除 C52 不要動 R42", ["add_remove"], ["C52"], ["R42"]),
+    ("Remove C52", ["add_remove"], ["C52"], []),              # remove 不是 move
+    ("replace R42 with 22 ohm", ["value"], ["R42"], []),      # replace 不是 place
+    ("move R42 a bit left", ["move"], ["R42"], []),
+    ("分別把 R42、R43 改成 22", ["value"], ["R42", "R43"], []),  # 「分別」不是「別」
+]
+for text, acts, scope, prot in NEG_CASES:
+    en = eco.derive(text, comps, None)
+    got = (en["actions"], [s["ref"] for s in en["scope"]], en.get("protected"))
+    check(f"「{text}」", got == (acts, scope, prot), str(got))
+en = eco.derive("不要刪除 C52，只把 R42 改成 22", comps, None)
+d = eco.decide(en, [{"kind": "add_remove", "what": "刪除", "ref": "C52", "uuid": None}])
+check("指明不要動的 C52 被刪 → 拒絕", d["decision"] == "deny" and "不要動 C52" in d["reason"], d.get("reason", ""))
+d = eco.decide(en, [{"kind": "value", "what": "數值", "ref": "C52", "uuid": None}])
+check("指明不要動的 C52 改值 → 拒絕（不是送核准）", d["decision"] == "deny", d.get("decision"))
+
 print("== 變更單：開單、判定、核准 ==")
 e, how = eco.issue(ST, PROJ, PROMPT if HAVE_NET else "把 R42 改成 22")
 check("開單 AI-ECO-001 並存快照", how == "issued" and e["id"] == "AI-ECO-001" and e.get("snapshot"))

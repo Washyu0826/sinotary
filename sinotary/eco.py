@@ -38,7 +38,8 @@ HARD_DENY = {"add_remove", "rewire"}  # 不在單上就直接拒絕；其餘（�
 DEFAULT_TABLE = [
     {"task": "調值", "allow": ["value"],
      "verbs": ["調整", "調高", "調低", "調大", "調小", "改成", "改為", "換成", "更改", "修改", "降低", "提高", "加大",
-               "減小", "adjust", "change", "tune", "set ", "increase", "decrease", "lower", "raise", "update"]},
+               "減小", "adjust", "change", "tune", "set ", "increase", "decrease", "lower", "raise", "update", "replace",
+               "swap"]},
     {"task": "佈局", "allow": ["move"],
      "verbs": ["移動", "搬到", "挪", "重新擺", "擺放", "佈局", "move", "reposition", "place ", "layout"]},
     {"task": "增刪元件", "allow": ["add_remove"],
@@ -70,9 +71,74 @@ def _prefix(ref: str) -> str:
     return re.match(r"[A-Z]+", ref or "?").group(0) if re.match(r"[A-Z]+", ref or "") else ""
 
 
+def _en_word(w: str) -> re.Pattern:
+    """英文動詞要整個字比對（remove 裡有 move、replace 裡有 place），允許 s／d／ed／ing 字尾。"""
+    base = w.strip().lower()
+    stem = base[:-1] if base.endswith("e") else base
+    return re.compile(rf"(?<![a-z]){re.escape(base)}(?:s|es|d|ed)?(?![a-z])|(?<![a-z]){re.escape(stem)}(?:ing|ed)(?![a-z])")
+
+
 def _has(text: str, words) -> list[str]:
+    """中文用子字串；英文（ASCII）用整字比對。"""
     low = text.lower()
-    return [w.strip() for w in words if w in low]
+    out = []
+    for w in words:
+        k = w.strip().lower()
+        if not k:
+            continue
+        hit = _en_word(k).search(low) if k.isascii() else (k in low)
+        if hit:
+            out.append(w.strip())
+    return out
+
+
+# ---------- 子句與否定 ----------
+# 「不要刪除 C52，只把 R42 改成 22」：否定子句裡的動詞不給權限、裡面點名的元件不進範圍。
+# 切子句：標點，以及轉折詞（但、只、然後、而是…／but、only、then、instead…）。
+# 不在「和／and」切開：「不要刪除 C52 和 R42」的否定要涵蓋兩顆。
+# 否定涵蓋整個子句（「C52 不要刪」否定詞在後面也算）。例外：否定詞前面已經是一個完整的指令（有動詞又有元件編號），
+# 例如「把 R42 改成 22 不要動 C52」，就在否定詞前切開。其他判斷不了的情況整句當否定 → 唯讀：寧可少給權限。
+CLAUSE_SPLIT = re.compile(
+    r"[。，,；;！!？?\n]|(?=但是|但|只要|只把|只改|只動|只調|只需|然後|接著|而是|另外|不過)"
+    r"|(?i:\b(?=but\b|only\b|then\b|instead\b|however\b|except\b))")
+NEG_ZH = re.compile(r"不要|不用|不需要|不需|不必|不准|不許|不可|不能|不得|不應|不該|禁止|避免|千萬別|"
+                    r"(?<![特分個區類識辨告差派級])別|勿|保留|維持|保持|不動|不改|不刪|不碰|不換|不移")
+NEG_EN = re.compile(r"(?<![a-z])(don'?t|do not|does not|doesn'?t|never|not|no|without|avoid|keep|leave|except|"
+                    r"preserve|must not|mustn'?t|shouldn'?t|should not|can'?t|cannot)(?![a-z])", re.I)
+
+
+def _neg_at(text: str) -> int | None:
+    hits = [m.start() for m in (NEG_ZH.search(text), NEG_EN.search(text)) if m]
+    return min(hits) if hits else None
+
+
+def clauses(prompt: str, table: list[dict] | None = None) -> list[dict]:
+    """把一句話切成子句，標出哪些是否定的。"""
+    verbs = [v for row in (table or DEFAULT_TABLE) for v in row.get("verbs", [])]
+    out = []
+    for part in CLAUSE_SPLIT.split((prompt or "").replace("’", "'")):
+        part = (part or "").strip()
+        while part:
+            i = _neg_at(part)
+            if i is None:
+                out.append({"text": part, "negated": False})
+                break
+            head = part[:i].strip()
+            if head and _has(head, verbs) and schdiff.refs_in_text(head):
+                out.append({"text": head, "negated": False})   # 完整指令在前，否定在後
+                out.append({"text": part[i:].strip(), "negated": True})  # 剩下的整段都算否定
+                break
+            out.append({"text": part, "negated": True})
+            break
+    return out
+
+
+def split_intent(prompt: str, table: list[dict] | None = None) -> tuple[str, list[str]]:
+    """回傳 (肯定子句合起來的文字, 否定子句裡點名的元件)。"""
+    cl = clauses(prompt, table)
+    positive = "，".join(c["text"] for c in cl if not c["negated"])
+    protected = sorted({r for c in cl if c["negated"] for r in schdiff.refs_in_text(c["text"])})
+    return positive, protected
 
 
 def mode(pol: dict | None) -> str:
@@ -179,14 +245,23 @@ def scope_from(prompt: str, comps: dict, nets: dict | None) -> dict:
 def derive(prompt: str, comps: dict, nets: dict | None, table: list[dict] | None = None) -> dict:
     """使用者的一句話 → 變更單（純函式、確定性）。"""
     table = table or DEFAULT_TABLE
+    positive, protected = split_intent(prompt, table)
     tasks, actions, basis_verbs = [], [], []
     for row in table:
-        hit = _has(prompt, row.get("verbs", []))
+        hit = _has(positive, row.get("verbs", []))
         if hit:
             tasks.append(row["task"])
             basis_verbs += hit[:2]
             actions += [a for a in row.get("allow", []) if a in ACTIONS and a not in actions]
-    sc = scope_from(prompt, comps, nets)
+    sc = scope_from(positive, comps, nets)
+    # 使用者說「不要動」的元件：除非肯定子句裡也直接點名，否則不進範圍（netlist 走訪找到也一樣）
+    keep_out = set(protected) - set(sc["anchors"])
+    if keep_out:
+        sc["context"] = sorted(set(sc["context"]) | {s["ref"] for s in sc["scope"] if s["ref"] in keep_out})
+        sc["scope"] = [s for s in sc["scope"] if s["ref"] not in keep_out]
+    sc["protected"] = protected
+    if protected:
+        sc["notes"] = sc["notes"] + ["使用者指明不要動：" + "、".join(protected)]
     readonly = not actions or not sc["scope"]
     red = redact_text(prompt)[0]
     return {"schema": "sinotary/ai-eco@1", "request": red[:300],
@@ -216,6 +291,8 @@ def render(eco: dict, short: bool = False) -> str:
         if eco.get("context") and not short:
             ctx = eco["context"]
             lines.append("只能看：" + "、".join(ctx[:10]) + ("…" if len(ctx) > 10 else "") + " 以及其餘所有元件")
+        if eco.get("protected"):
+            lines.append("使用者指明不要動：" + "、".join(eco["protected"]))
         denied = [ACTIONS[a] for a in ACTIONS if a not in eco["actions"]]
         lines.append("禁止：" + "、".join(denied + ["任何外連指令"]))
     return "\n".join(lines)
@@ -406,6 +483,9 @@ def decide(eco: dict | None, ops: list[dict]) -> dict:
             requests.append({**op, "why": "用指令直接改設計檔，SiNotary 無法逐項核對"})
             continue
         inside = (op.get("uuid") in in_scope) or (ref in in_scope)
+        if ref and ref in eco.get("protected", []) and not inside:
+            violations.append({**op, "why": f"使用者明確說了不要動 {ref}"})
+            continue
         if (ref, k) in amended:
             continue
         if inside and k in eco["actions"]:
