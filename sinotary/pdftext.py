@@ -35,8 +35,32 @@ def extract(pdf: bytes, max_pages: int = 50) -> dict:
     reader = PdfReader(io.BytesIO(pdf))
     hidden, texts = [], []
     for pno, page in enumerate(reader.pages[:max_pages], 1):
-        st = {"tr": 0, "fill": None, "stack": [], "pending": [], "dark": []}  # dark：非白色的填色區塊（白字在上面看得到）
+        # dark：非白色的填色區塊（白字在上面看得到）
+        # shown：顯示文字運算子當下判定的隱藏理由（pypdf 7 起 visitor_text 會延後到之後的 Tr／ET 才呼叫，
+        #        那時繪製狀態可能已經被重設，所以理由要在運算子出現的當下決定）
+        st = {"tr": 0, "fill": None, "fs": 0.0, "stack": [], "pending": [], "dark": [],
+              "shown": [], "last_why": None}
         cur = {"why": None, "buf": []}
+
+        def classify(cm, tm):
+            if st["tr"] == 3:
+                return "invisible_render_mode"
+            if _is_white(st["fill"]):
+                try:
+                    x = float(cm[0]) * float(tm[4]) + float(cm[2]) * float(tm[5]) + float(cm[4])
+                    y = float(cm[1]) * float(tm[4]) + float(cm[3]) * float(tm[5]) + float(cm[5])
+                except Exception:
+                    x = y = None
+                on_dark = x is not None and any(a <= x <= c and b <= y <= d for a, b, c, d in st["dark"])
+                return None if on_dark else "white_text"
+            try:
+                scale = abs(float(tm[0]) * float(cm[0])) or 1.0
+            except Exception:
+                scale = 1.0
+            size = st["fs"] * scale
+            if 0 < size < MIN_VISIBLE_PT:
+                return "tiny_font"
+            return None
 
         def flush():
             if cur["buf"] and cur["why"]:
@@ -52,6 +76,13 @@ def extract(pdf: bytes, max_pages: int = 50) -> dict:
                 st["tr"], st["fill"] = st["stack"].pop()
             elif op == b"Tr" and args:
                 st["tr"] = int(args[0])
+            elif op == b"Tf" and len(args) >= 2:
+                try:
+                    st["fs"] = float(args[1])
+                except (TypeError, ValueError):
+                    pass
+            elif op in (b"Tj", b"TJ", b"'", b'"'):
+                st["shown"].append(classify(cm, tm))
             elif op == b"re" and len(args) == 4:
                 try:
                     x, y, w, h = (float(a) for a in args)
@@ -77,24 +108,13 @@ def extract(pdf: bytes, max_pages: int = 50) -> dict:
             if not text:
                 return
             texts.append(text)
-            try:
-                scale = abs(float(tm[0]) * float(cm[0])) or 1.0
-            except Exception:
-                scale = 1.0
-            size = (font_size or 0) * scale
-            why = None
-            if st["tr"] == 3:
-                why = "invisible_render_mode"
-            elif _is_white(st["fill"]):
-                try:
-                    x = float(cm[0]) * float(tm[4]) + float(cm[2]) * float(tm[5]) + float(cm[4])
-                    y = float(cm[1]) * float(tm[4]) + float(cm[3]) * float(tm[5]) + float(cm[5])
-                except Exception:
-                    x = y = None
-                on_dark = x is not None and any(a <= x <= c and b <= y <= d for a, b, c, d in st["dark"])
-                why = None if on_dark else "white_text"
-            elif 0 < size < MIN_VISIBLE_PT:
-                why = "tiny_font"
+            # 取用自上次以來出現的顯示運算子；有任何一個是隱藏的就算隱藏（寧可多標，不可漏標）
+            if st["shown"]:
+                why = next((w for w in st["shown"] if w), None)
+                st["shown"] = []
+                st["last_why"] = why
+            else:  # 同一個運算子拆成多次回呼（例如換行）
+                why = st["last_why"]
             if why != cur["why"]:
                 flush()
                 cur["why"] = why
