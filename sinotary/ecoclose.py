@@ -47,7 +47,7 @@ def collect(agent: list[dict]) -> list[dict]:
 
 
 def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict], observer: list[dict],
-              model: list[dict] | None = None, prove: bool = True) -> dict | None:
+              model: list[dict] | None = None, prove: bool = True, zk: bool = True) -> dict | None:
     state_dir, project_dir = Path(state_dir), Path(project_dir)
     ecos = collect(agent)
     if not ecos:
@@ -88,6 +88,10 @@ def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict],
         diff = schdiff.design_diff(before, after)
         item["settle"] = eco_mod.settle(e, diff)
         # ---- 零知識證明 ----
+        if not zk:  # 即時儀表板：Poseidon 承諾要好幾秒，跳過
+            item["zk"] = None
+            out.append(item)
+            continue
         try:
             cb, ca = schdiff.project_components(before), schdiff.project_components(after)
             slots = zkcommit.load_slots(state_dir) or zkp.assign_slots(cb)

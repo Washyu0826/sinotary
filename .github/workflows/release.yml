@@ -34,6 +34,7 @@ jobs:
           python tests/test_proxy.py
           python tests/test_circuit.py
           python tests/test_eco.py
+          python tests/test_live.py
         shell: bash
 
   build-exe:

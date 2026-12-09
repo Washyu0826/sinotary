@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -44,6 +45,10 @@ def project_state_dir(project_dir: str | os.PathLike) -> Path:
     d = home_dir() / "projects" / project_id(project_dir)
     try:
         d.mkdir(parents=True, exist_ok=True)
+        meta = d / "project.json"
+        if not meta.exists():  # 即時儀表板用：從專案 ID 找回專案資料夾
+            meta.write_text(json.dumps({"path": os.path.abspath(os.fspath(project_dir))}, ensure_ascii=False),
+                            encoding="utf-8")
     except OSError:
         pass
     return d

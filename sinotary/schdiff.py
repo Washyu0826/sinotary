@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import copy
+
 import hashlib
 import json
 import os
@@ -105,12 +107,27 @@ def components_in(text: str, file: str = "") -> dict[str, dict]:
     return out
 
 
+_COMP_CACHE: dict[tuple, dict] = {}
+
+
 def project_components(design_dir: Path) -> dict[str, dict]:
+    """專案裡所有電路圖的元件。依檔案內容快取（解析一份大電路圖要 1 秒以上，雜湊只要幾毫秒），回傳複本。"""
+    files = [p for p in sorted(Path(design_dir).rglob("*.kicad_sch")) if not any(part in SKIP_DIRS for part in p.parts)]
+    key = _content_key(files)
+    if key and key in _COMP_CACHE:
+        return copy.deepcopy(_COMP_CACHE[key])
+    comps = _project_components_uncached(files)
+    if key:
+        if len(_COMP_CACHE) > 16:
+            _COMP_CACHE.clear()
+        _COMP_CACHE[key] = copy.deepcopy(comps)
+    return comps
+
+
+def _project_components_uncached(files: list[Path]) -> dict[str, dict]:
     comps: dict[str, dict] = {}
     instances: dict[str, dict] = {}
-    for p in sorted(Path(design_dir).rglob("*.kicad_sch")):
-        if any(part in SKIP_DIRS for part in p.parts):
-            continue
+    for p in files:
         c = components_in(p.read_text(encoding="utf-8", errors="ignore"), p.name)
         instances.update(c.pop("__instances__", {}))
         comps.update(c)
@@ -147,15 +164,37 @@ def diff_components(a: dict, b: dict) -> dict:
 
 # ---------- 線路（netlist） ----------
 
+_KICAD_CLI: dict[str, object] = {}
+
+
 def kicad_cli() -> str | None:
+    """找 kicad-cli。找到的結果一直沿用；找不到的結果 60 秒後重找（中途裝好 KiCad 也會抓到）。"""
+    exe, ts = _KICAD_CLI.get("exe"), float(_KICAD_CLI.get("ts", 0.0))
+    if exe and Path(str(exe)).exists():
+        return str(exe)
+    if not exe and ts and time.time() - ts < 60:
+        return None
+    exe = _find_kicad_cli()
+    _KICAD_CLI.update(exe=exe, ts=time.time())
+    return exe
+
+
+def _find_kicad_cli() -> str | None:
     exe = shutil.which("kicad-cli")
     if exe:
         return exe
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"):
-        for ver in ("9.0", "8.0", "7.0"):
-            p = Path(base) / "KiCad" / ver / "bin" / "kicad-cli.exe"
-            if p.exists():
-                return str(p)
+        # 任何已安裝的版本（KiCad 7 以上），新版優先：C:\Program Files\KiCad\<版本>in\kicad-cli.exe
+        found = []
+        for p in (Path(base) / "KiCad").glob("*/bin/kicad-cli.exe"):
+            try:
+                ver = tuple(int(x) for x in p.parent.parent.name.split(".") if x.isdigit())
+            except ValueError:
+                ver = ()
+            if ver and ver[0] >= 7:
+                found.append((ver, p))
+        if found:
+            return str(max(found)[1])
     return None
 
 
@@ -169,10 +208,36 @@ def root_sheet(design_dir: Path) -> Path | None:
     return schs[0] if schs else None
 
 
+_NET_CACHE: dict[tuple, dict] = {}
+
+
+def _content_key(files: list[Path]) -> tuple | None:
+    """快取鍵用檔案內容的雜湊，不用修改時間：Windows 的檔案時間精度約 15 毫秒，同樣大小的兩次寫入可能拿到同一個時間。"""
+    try:
+        return tuple((str(f.resolve()), hashlib.sha1(f.read_bytes()).hexdigest()) for f in files)
+    except OSError:
+        return None
+
+
 def netlist(design_dir: Path) -> dict[str, list[str]] | None:
+    """kicad-cli 匯出 netlist。依電路圖檔的大小與修改時間快取（即時儀表板會反覆呼叫）。"""
     exe, root = kicad_cli(), root_sheet(design_dir)
     if not exe or not root:
         return None
+    key = _content_key(sorted(Path(design_dir).rglob("*.kicad_sch")))
+    key = (str(Path(root).resolve()),) + key if key else None
+    if key and key in _NET_CACHE:
+        return {k: list(v) for k, v in _NET_CACHE[key].items()}
+    nets = _netlist_uncached(exe, root)
+    if key and nets is not None:
+        if len(_NET_CACHE) > 32:
+            _NET_CACHE.clear()
+        _NET_CACHE[key] = nets
+        return {k: list(v) for k, v in nets.items()}
+    return nets
+
+
+def _netlist_uncached(exe: str, root: Path) -> dict[str, list[str]] | None:
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "out.net"
         r = subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(root)],

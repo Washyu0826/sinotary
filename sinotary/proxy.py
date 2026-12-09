@@ -292,6 +292,49 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        self.send_response(code)
+        self.send_header("content-type", ctype)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("cache-control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _dashboard(self) -> None:
+        """即時儀表板（見 live.py）。只接受本機 Host，避免 DNS rebinding。"""
+        from . import live
+        host = (self.headers.get("host") or "").split(":")[0].lower()
+        if host not in ("127.0.0.1", "localhost"):
+            return self._send(403, b"forbidden", "text/plain")
+        path = self.path.split("?")[0].rstrip("/")
+        port = self.server.server_address[1]
+        if path in ("/__sinotary", "/__sinotary/dashboard"):
+            ps = live.projects()
+            if len(ps) == 1:
+                self.send_response(302)
+                self.send_header("location", f"/__sinotary/dashboard/{ps[0]['id']}")
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            return self._send(200, live.index_html(port).encode("utf-8"), "text/html; charset=utf-8")
+        if path.startswith("/__sinotary/dashboard/"):
+            pid = path.rsplit("/", 1)[-1]
+            if not live.project_path(pid):
+                return self._send(404, "找不到這個專案".encode("utf-8"), "text/plain; charset=utf-8")
+            return self._send(200, live.dashboard_html(pid).encode("utf-8"), "text/html; charset=utf-8")
+        if path.startswith("/__sinotary/bundle/") and path.endswith(".json"):
+            pid = path.rsplit("/", 1)[-1][:-5]
+            body, info = self.server.live.get(pid)
+            if body is None:
+                return self._send(503 if not info.get("error") else 500,
+                                  json.dumps(info, ensure_ascii=False).encode("utf-8"), "application/json")
+            return self._send(200, body, "application/json; charset=utf-8",
+                              {"x-sinotary-building": "1" if info.get("building") else "0",
+                               "x-sinotary-error": "1" if info.get("error") else "0"})
+        return self._send(404, b"not found", "text/plain")
+
     def do_GET(self):
         if self.path == "/__sinotary/health":
             body = json.dumps({"ok": True, "upstream": self.server.upstream}).encode()
@@ -301,6 +344,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith("/__sinotary"):
+            try:
+                return self._dashboard()
+            except Exception as e:
+                return self._send(500, f"儀表板錯誤：{e!r}".encode("utf-8"), "text/plain; charset=utf-8")
         self._forward(b"")
 
     def do_POST(self):
@@ -594,6 +642,8 @@ class ProxyServer(ThreadingHTTPServer):
         self.verbose = verbose
         self.timeout = timeout
         self.errors = 0
+        from .live import LiveBundles
+        self.live = LiveBundles()
 
 
 def serve(port: int = DEFAULT_PORT, upstream: str = DEFAULT_UPSTREAM, project: str | None = None,
@@ -603,6 +653,7 @@ def serve(port: int = DEFAULT_PORT, upstream: str = DEFAULT_UPSTREAM, project: s
     t.start()
     print(f"SiNotary 模型代理：http://127.0.0.1:{port} → {srv.upstream}"
           + (f"（預設專案 {srv.default_project}）" if srv.default_project else ""), flush=True)
+    print(f"即時儀表板：http://127.0.0.1:{port}/__sinotary/", flush=True)
     try:
         if duration:
             time.sleep(duration)

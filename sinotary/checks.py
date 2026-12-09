@@ -21,18 +21,26 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import time
 from pathlib import Path
 
 from . import routing, schdiff
 
 
+_IPS_CACHE: dict[str, tuple[float, set[str]]] = {}
+
+
 def _anthropic_ips() -> set[str]:
+    hit = _IPS_CACHE.get("api")
+    if hit and time.time() - hit[0] < 600:  # 即時儀表板會反覆對帳：DNS 結果快取 10 分鐘
+        return set(hit[1])
     ips = set()
     try:
         for info in socket.getaddrinfo("api.anthropic.com", 443):
             ips.add(info[4][0])
     except OSError:
         pass
+    _IPS_CACHE["api"] = (time.time(), set(ips))
     return ips
 
 

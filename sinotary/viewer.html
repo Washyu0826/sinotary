@@ -161,6 +161,7 @@
 <script>/*__SNARKJS__*/</script>
 <script>
 const EMBEDDED = /*__EMBEDDED_BUNDLE__*/null;
+const LIVE_URL = null;  // 即時儀表板：由模型代理換成 /__sinotary/bundle/<專案ID>.json
 const ZK_VKEY = /*__ZK_VKEY__*/null;
 const SAMPLE = /*__SAMPLE_BUNDLE__*/null;
 const $ = s => document.querySelector(s);
@@ -535,7 +536,41 @@ async function load(bundle){
   render(bundle, v);
 }
 $("#file").onchange = async e => { const f = e.target.files[0]; if (f) load(JSON.parse(await f.text())); };
+async function liveLoop(){
+  // 即時模式：每 2 秒向代理要最新的對帳結果；內容有變才重畫，保留捲動位置；看事件明細時暫停
+  $("#file").closest("label").hidden = true;
+  const badge = document.createElement("span");
+  badge.className = "meta"; badge.id = "live-badge"; badge.textContent = "連線中…";
+  $("header .spacer").after(badge);
+  $("#app").innerHTML = `<div class="card empty">正在向 SiNotary 代理要第一份對帳結果（第一次可能要幾秒）…</div>`;
+  let last = "";
+  const tick = async () => {
+    try {
+      const r = await fetch(LIVE_URL, {cache: "no-store"});
+      const t = await r.text();
+      if (r.ok){
+        const busy = $("#dlg").open || window.getSelection().toString();
+        if (t !== last && !busy){
+          last = t;
+          const y = window.scrollY;
+          await load(JSON.parse(t));
+          window.scrollTo(0, y);
+        }
+        const err = r.headers.get("x-sinotary-error") === "1";
+        badge.textContent = (err ? "⚠ 最近一次重算失敗，顯示上一版 · " : "● 即時 · ") + new Date().toLocaleTimeString();
+        badge.style.color = err ? "var(--high)" : "var(--ok)";
+      } else {
+        badge.textContent = "等待資料…"; badge.style.color = "var(--muted)";
+      }
+    } catch (e) {
+      badge.textContent = "✕ 代理沒有回應（sinotary up 還在跑嗎？）"; badge.style.color = "var(--crit)";
+    }
+    setTimeout(tick, 2000);
+  };
+  tick();
+}
 (async () => {
+  if (LIVE_URL) return liveLoop();
   if (EMBEDDED) return load(EMBEDDED);
   if (SAMPLE){ $("#sample-row").hidden = false; $("#sample-btn").onclick = () => load(SAMPLE); }
   document.addEventListener("dragover", e => e.preventDefault());

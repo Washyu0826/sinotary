@@ -124,6 +124,62 @@ def cmd_init(a) -> int:
     return 0
 
 
+def cmd_up(a) -> int:
+    """一個指令啟動：（需要的話）設定專案 → 模型代理 → 系統觀察者 → 打開即時儀表板。"""
+    import threading
+    import urllib.request
+    import webbrowser
+    proj = Path(a.project).resolve()
+    sp = proj / ".claude" / "settings.json"
+    if not (sp.exists() and MARK in sp.read_text(encoding="utf-8", errors="ignore")):
+        print("這個資料夾還沒設定 SiNotary，先執行 sinotary init。")
+        rc = cmd_init(argparse.Namespace(project=str(proj), fail_closed=False, shell_form=False, no_proxy=False,
+                                         proxy_port=a.port, policy_mode=None, signer=None, confidential=[],
+                                         no_confidential=False))
+        if rc:
+            return rc
+        print()
+    base = f"http://127.0.0.1:{a.port}"
+    try:  # 代理已經在跑（例如服務模式或另一個終端機）就沿用
+        with urllib.request.urlopen(base + "/__sinotary/health", timeout=1.5) as r:
+            proxy_running = r.status == 200
+    except Exception:
+        proxy_running = False
+    if proxy_running:
+        print(f"模型代理：已經在 {base} 執行，沿用。")
+    else:
+        try:
+            srv = proxy_mod.ProxyServer(a.port, a.upstream, str(proj), a.verbose)
+        except OSError as e:
+            print(f"✘ 無法在 {a.port} 埠啟動模型代理：{e}。換一個埠：sinotary up --port 8789（記得重新 init）")
+            return 2
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        print(f"模型代理：{base} → {srv.upstream}")
+    hb = heartbeat_path(str(proj))
+    observer_running = hb.exists() and time.time() - hb.stat().st_mtime < 5
+    url = f"{base}/__sinotary/dashboard/{project_id(proj)}"
+    print(f"即時儀表板：{url}")
+    print(f"下一步：另開一個終端機，cd 到 {proj}，執行 claude。結束時按 Ctrl+C；正式報告用 sinotary bundle --html report.html")
+    if not a.no_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    if observer_running:
+        print("系統觀察者：已經在執行，沿用。")
+        if proxy_running:
+            return 0
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            return 0
+    from .observer import Observer
+    print("系統觀察者：啟動中（Ctrl+C 結束）")
+    Observer(str(proj), backend=a.backend, tsa_url=a.tsa).run()
+    return 0
+
+
 def cmd_doctor(a) -> int:
     from . import doctor
     return doctor.run(a.port, a.out, a.verbose)
@@ -233,13 +289,13 @@ def _design(proj: str) -> dict | None:
         return None
 
 
-def _recon(proj: str, pubkey: str | None, prove: bool = False):
+def _recon(proj: str, pubkey: str | None, prove: bool = False, zk: bool = True):
     agent, observer, model = bundle_mod.load(proj)
     design = _design(proj)
     st = project_state_dir(proj)
     try:  # AI 變更單結案（每張各自對帳；prove=True 時同時產生零知識證明）與 token 用量
         from . import budget, ecoclose
-        closure = ecoclose.close_all(st, proj, agent, observer, model, prove=prove)
+        closure = ecoclose.close_all(st, proj, agent, observer, model, prove=prove, zk=zk)
         pol = policy_mod.load(st)
         extra = {"usage": {**budget.summarize(model, pol), "today": budget.status(pol)}}
         if closure:
@@ -447,6 +503,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="機密設計檔的檔名樣式，可重複（預設 *.kicad_sch、*.kicad_pcb 等 KiCad／EDA 檔）")
     s.add_argument("--no-confidential", action="store_true", help="不建立機密指紋（不做地端分流）")
     s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("up", help="一個指令啟動：設定專案（第一次）、模型代理、系統觀察者、即時儀表板")
+    s.add_argument("--port", type=int, default=proxy_mod.DEFAULT_PORT)
+    s.add_argument("--upstream", default=os.environ.get("AW_UPSTREAM", proxy_mod.DEFAULT_UPSTREAM))
+    s.add_argument("--backend", default="auto", choices=["auto", "etw", "poll"])
+    s.add_argument("--tsa", default=None)
+    s.add_argument("--no-browser", action="store_true", help="不要自動打開儀表板")
+    s.add_argument("--verbose", action="store_true")
+    s.set_defaults(fn=cmd_up)
 
     s = sub.add_parser("doctor", help="逐項自我檢查（TPM、ETW、連線、地端端點…），結果可貼給開發者")
     s.add_argument("--port", type=int, default=proxy_mod.DEFAULT_PORT)
