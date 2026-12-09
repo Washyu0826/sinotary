@@ -437,6 +437,10 @@ def _sch_ops(old: str, new: str, file: str) -> list[dict]:
         if (x["value"], x["footprint"], x["dnp"]) != (y["value"], y["footprint"], y["dnp"]):
             ops.append({"kind": "value", "what": f"數值 {x['value']} → {y['value']}" if x["value"] != y["value"]
                         else "封裝／DNP 變更", "ref": x["ref"], "uuid": u})
+        elif (x.get("props") or {}) != (y.get("props") or {}):
+            keys = sorted(k for k in set(x.get("props") or {}) | set(y.get("props") or {})
+                          if (x.get("props") or {}).get(k) != (y.get("props") or {}).get(k))
+            ops.append({"kind": "value", "what": "屬性變更（" + "、".join(keys[:4]) + "）", "ref": x["ref"], "uuid": u})
         if x["at"] != y["at"]:
             ops.append({"kind": "move", "what": "移動", "ref": x["ref"], "uuid": u})
     for u in ia.keys() - ib.keys():
@@ -624,6 +628,8 @@ def settle(eco: dict, diff: dict) -> dict:
             judge(c.get("ref"), "add_remove", "改編號")
         if v or "footprint" in f or "dnp" in f:
             judge(c.get("ref"), "value", f"數值 {v[0]} → {v[1]}" if v else "封裝／DNP 變更")
+        elif "props" in f:
+            judge(c.get("ref"), "value", "屬性變更（" + "、".join(list(f["props"][1])[:4]) + "）")
     rewired = [n for n in (diff.get("nets") or []) if n.get("lost") or n.get("gained")]
     comp_refs = {c.get("ref") for c in comps["removed"] + comps["added"]}
     for n in rewired:  # 不是因為元件增刪造成的接點變化 = 有人改了線

@@ -85,8 +85,38 @@ def build_bundle(proj: str) -> dict:
                                                   use_llm=False)
     b = bundle_mod.make_bundle(proj, r, rep, agent, observer, model)
     b["live"] = {"generated_at": int(time.time() * 1000),
-                 "note": "即時版：不含零知識證明與 LLM 審查。正式報告請用 sinotary bundle --html。"}
+                 "note": "即時版：不含零知識證明與 LLM 審查。正式報告請用 sinotary bundle --html。",
+                 "eco_state": eco_state(proj)}
     return b
+
+
+def eco_state(proj: str) -> dict | None:
+    """目前這張變更單的即時狀態（給儀表板的變更單卡片）：等待確認／已確認、有沒有待核准的變更申請。"""
+    from . import eco as eco_mod
+    from .paths import project_state_dir
+    try:
+        st = eco_mod.load(project_state_dir(proj))
+    except Exception:
+        return None
+    cur = st.get("current")
+    if not cur:
+        return None
+    pend = st.get("pending") or {}
+    confirm = [k for k, v in pend.items() if v.get("confirm")]
+    requests = [r for v in pend.values() for r in v.get("requests") or []]
+    if cur.get("readonly"):
+        status = "readonly"
+    elif requests:
+        status = "awaiting_amendment"
+    elif not cur.get("confirmed"):
+        status = "awaiting_confirmation" if confirm else "issued"
+    else:
+        status = "confirmed"
+    return {"id": cur.get("id"), "status": status, "confirmed": bool(cur.get("confirmed")),
+            "confirmed_ts": cur.get("confirmed_ts"), "issued_ts": cur.get("ts"),
+            "pending_requests": [{k: r.get(k) for k in ("ref", "kind", "what", "why")} for r in requests][:10],
+            "amendments": len(cur.get("amendments") or []),
+            "note": "核准只能在 Claude Code 的確認視窗由人按下；儀表板是唯讀的，AI 用網路請求也無法替自己核准。"}
 
 
 class LiveBundles:

@@ -30,6 +30,10 @@ def facts_from(diff: dict) -> list[dict]:
         for k, (a, b) in c["fields"].items():
             if k == "inst_value":
                 continue
+            if k == "props":
+                for pk in b:
+                    add(f"{c['ref']} 的屬性「{pk}」由 {a.get(pk)} 改為 {b.get(pk)}（{c.get('file')}）", [c["ref"]])
+                continue
             label = {"value": "數值", "footprint": "封裝", "ref": "編號", "dnp": "不上件標記"}.get(k, k)
             add(f"{c['ref']} 的{label}由 {a} 改為 {b}（{c.get('file')}）", [c["ref"]])
     for c in comps["removed"]:

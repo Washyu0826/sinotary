@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import base64
+import json
 import os
 import platform
 import signal
@@ -60,6 +61,66 @@ class _FileHandler(FileSystemEventHandler):
             self.obs.log_error("file_event", e)
 
 
+def _ppid_map() -> dict[int, int]:
+    """全機的 pid → ppid 對照表，一次取完。
+
+    Windows 上 psutil 的 Process.ppid() 每呼叫一次就掃描整台電腦的程序（500 個程序逐一呼叫要 15 秒），
+    所以一輪只取一次。
+    """
+    try:
+        from psutil import _pswindows  # type: ignore[attr-defined]
+        return dict(_pswindows.cext.ppid_map())
+    except Exception:
+        out = {}
+        for p in psutil.process_iter(["ppid"]):
+            try:
+                out[p.pid] = p.info["ppid"]
+            except Exception:
+                pass
+        return out
+
+
+def agent_config(project_dir: str) -> dict:
+    """Claude Code 這次會用到的設定：hook 指令、MCP server 指令、模型代理位址。
+
+    觀察者把它簽進紀錄：對帳時用來辨認「執行環境自己啟動的程序」（hook、MCP server），
+    也留下證據——如果 SiNotary 的 hook 被拿掉，這裡看得到。
+    """
+    home = Path.home() / ".claude"
+    proj = Path(project_dir) / ".claude"
+    sources = {"user": home / "settings.json", "project": proj / "settings.json",
+               "project_local": proj / "settings.local.json"}
+    hooks, mcp, base_url = [], [], None
+    for scope, f in sources.items():
+        try:
+            cfg = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for ev, groups in (cfg.get("hooks") or {}).items():
+            for g in groups if isinstance(groups, list) else []:
+                for h in g.get("hooks") or []:
+                    if isinstance(h, dict) and h.get("command"):
+                        cmd = " ".join([str(h["command"])] + [str(a) for a in h.get("args") or []])
+                        hooks.append({"scope": scope, "event": ev, "command": cmd[:600]})
+        env = cfg.get("env") or {}
+        if isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL"):
+            base_url = env["ANTHROPIC_BASE_URL"]
+        for name, srv in (cfg.get("mcpServers") or {}).items():
+            if isinstance(srv, dict) and srv.get("command"):
+                mcp.append({"scope": scope, "name": name,
+                            "command": " ".join([str(srv["command"])] + [str(a) for a in srv.get("args") or []])[:600]})
+    try:
+        cfg = json.loads((Path(project_dir) / ".mcp.json").read_text(encoding="utf-8"))
+        for name, srv in (cfg.get("mcpServers") or {}).items():
+            if isinstance(srv, dict) and srv.get("command"):
+                mcp.append({"scope": "project_mcp", "name": name,
+                            "command": " ".join([str(srv["command"])] + [str(a) for a in srv.get("args") or []])[:600]})
+    except (OSError, ValueError):
+        pass
+    return {"hooks": hooks, "mcp_servers": mcp, "proxy_url": base_url,
+            "sinotary_hooks": sum(1 for h in hooks if "sinotary" in h["command"].lower())}
+
+
 class Observer:
     def __init__(self, project_dir: str, proc_interval: float = 0.1, net_interval: float = 0.25,
                  checkpoint_every: float = 5.0, extra_watch: list[str] | None = None, backend: str = "auto",
@@ -82,6 +143,9 @@ class Observer:
         self.self_pid = os.getpid()
         self.known_pids: set[int] = set()
         self.tracked: dict[int, str] = {}  # pid -> 角色（runtime / child / project_cwd）
+        self.parent_of: dict[int, int | None] = {}  # 記過的父子關係（父程序結束後還能追祖先）
+        self.names: dict[int, str | None] = {}
+        self.roots: dict[int, int] = {}  # pid -> 所屬 agent（Claude Code 主程序）的 pid
         self.seen_conns: set[tuple] = set()
         self.last_file: dict[str, tuple[str | None, float]] = {}
         self.last_agent_head: tuple[int, str] | None = None
@@ -243,10 +307,14 @@ class Observer:
         self.last_model_head, self.last_model_size = h, size
 
     # ---------- 程序 ----------
-    def _proc_info(self, p: psutil.Process) -> dict:
+    def _proc_info(self, p: psutil.Process, ppid: int | None = None) -> dict:
         info = {"pid": p.pid}
+        attrs = ("ppid", "name", "exe", "cmdline", "cwd", "create_time", "username")
+        if ppid is not None:
+            info["ppid"] = ppid
+            attrs = attrs[1:]
         with p.oneshot():
-            for attr in ("ppid", "name", "exe", "cmdline", "cwd", "create_time", "username"):
+            for attr in attrs:
                 try:
                     v = getattr(p, attr)()
                     if attr == "create_time":
@@ -258,6 +326,39 @@ class Observer:
                 except (psutil.AccessDenied, psutil.ZombieProcess, OSError):
                     pass
         return info
+
+    def _lineage(self, ppid, max_depth: int = 12, cached_only: bool = False) -> list[dict]:
+        """往上追祖先程序。父程序已經結束時，退回用觀察者自己記過的父子關係。
+
+        cached_only：只用已知的父子關係（快，給「每個新程序都要判斷一次」的地方用）。
+        """
+        out: list[dict] = []
+        cur, seen = ppid, set()
+        while isinstance(cur, int) and cur > 4 and cur not in seen and len(out) < max_depth:
+            seen.add(cur)
+            name, nxt = self.names.get(cur), self.parent_of.get(cur)
+            if not cached_only and (name is None or nxt is None):
+                try:
+                    p = psutil.Process(cur)
+                    name = name or p.name()
+                    if nxt is None:
+                        nxt = p.ppid()
+                    self.names.setdefault(cur, name)
+                    self.parent_of.setdefault(cur, nxt)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    pass
+            out.append({"pid": cur, "name": name})
+            if cached_only and nxt is None:
+                break
+            cur = nxt
+        return out
+
+    def _agent_root(self, pid: int, role: str, lineage: list[dict]) -> int | None:
+        """這個程序屬於哪一個 agent（Claude Code）：最近的 runtime 祖先；自己就是 runtime 而且上面沒有，就是自己。"""
+        for a in lineage:
+            if self.tracked.get(a["pid"]) == "runtime":
+                return self.roots.get(a["pid"], a["pid"])
+        return pid if role == "runtime" else None
 
     def _classify(self, info: dict) -> str | None:
         pid, ppid = info["pid"], info.get("ppid")
@@ -280,36 +381,68 @@ class Observer:
             return None
         if ppid in self.tracked:
             return "child"
+        if self.roots and any(a["pid"] in self.tracked for a in self._lineage(ppid, max_depth=6, cached_only=True)):
+            return "child"
         cwd = info.get("cwd")
         if cwd and self._in_project(cwd):
             return "project_cwd"
         return None
 
+    def _track(self, pid: int, role: str, info: dict) -> None:
+        self.tracked[pid] = role
+        self.parent_of[pid] = info.get("ppid")
+        self.names[pid] = info.get("name")
+        info["role"] = role
+        root = self._agent_root(pid, role, info.get("lineage") or [])
+        if root is not None:
+            self.roots[pid] = root
+        info["agent_root"] = root
+
     def _in_project(self, path: str) -> bool:
         n = norm_path(path)
         return n == self.project_norm or n.startswith(self.project_norm + "/")
 
+    def _quick_role(self, p: psutil.Process, ppid: int | None) -> bool:
+        """便宜的初篩：名字像 agent、父程序被追蹤、或 cwd 在專案裡，才值得讀完整資訊。"""
+        try:
+            name = p.name().lower()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return False
+        if name.startswith(RUNTIME_NAMES) or ppid in self.tracked or name in ("python.exe", "python", "node.exe", "node"):
+            return True
+        try:
+            cwd = p.cwd()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return False
+        return bool(cwd) and self._in_project(cwd)
+
     def scan_existing(self) -> None:
+        pmap = _ppid_map()
         for p in psutil.process_iter():
             self.known_pids.add(p.pid)
+            if not self._quick_role(p, pmap.get(p.pid)):
+                continue
             try:
-                info = self._proc_info(p)
+                info = self._proc_info(p, pmap.get(p.pid))
             except psutil.NoSuchProcess:
                 continue
             role = self._classify(info)
             if role:
-                self.tracked[p.pid] = role
-                info["role"] = role
+                info["lineage"] = self._lineage(info.get("ppid"))
+                self._track(p.pid, role, info)
                 self.emit("proc_existing", info)
 
-    def on_new_process(self, pid: int, hint: dict | None = None, source: str = "poll") -> None:
+    def on_new_process(self, pid: int, hint: dict | None = None, source: str = "poll",
+                       ppid: int | None = None) -> None:
         """輪詢與 ETW 共用：第一次看到某個 pid 時呼叫。hint 是 ETW 給的（程序可能已經結束）。"""
         with self.pid_lock:
             if pid in self.known_pids:
                 return
             self.known_pids.add(pid)
+        if ppid is None and hint:
+            ppid = hint.get("ppid")
         try:
-            info = self._proc_info(psutil.Process(pid))
+            info = self._proc_info(psutil.Process(pid), ppid)
             if not info.get("cmdline") and os.name != "nt":
                 # POSIX 的 fork 與 exec 之間命令列還是空的，稍等再讀一次
                 time.sleep(0.03)
@@ -326,8 +459,8 @@ class Observer:
         role = self._classify(info)
         if not role:
             return
-        self.tracked[pid] = role
-        info["role"] = role
+        info["lineage"] = self._lineage(info.get("ppid"))
+        self._track(pid, role, info)
         info["source"] = source
         try:
             info["parent_name"] = psutil.Process(info["ppid"]).name()
@@ -372,8 +505,10 @@ class Observer:
         while not self.stop_evt.is_set():
             try:
                 pids = set(psutil.pids())
-                for pid in sorted(pids - self.known_pids):
-                    self.on_new_process(pid)
+                new = sorted(pids - self.known_pids)
+                pmap = _ppid_map() if new else {}
+                for pid in new:
+                    self.on_new_process(pid, ppid=pmap.get(pid))
                 for pid in list(self.tracked):
                     if pid not in pids:
                         self.tracked.pop(pid, None)
@@ -451,6 +586,10 @@ class Observer:
             "key_provider": self.signer.provider, "key_hardware": self.signer.hardware,
             "proc_interval_ms": int(self.proc_interval * 1000), "net_interval_ms": int(self.net_interval * 1000),
         })
+        try:
+            self.emit("agent_config", agent_config(self.project_dir))
+        except Exception as e:
+            self.log_error("agent_config", e)
         try:  # 設計檔快照（放在觀察者資料夾，agent 改不到）：之後用來比對電路實際被改了什麼
             from . import schdiff
             from .paths import project_state_dir
@@ -463,7 +602,6 @@ class Observer:
         if self.agent_log.exists():
             self.last_agent_size = self.agent_log.stat().st_size
         self.witness_agent_log("start")
-        self.scan_existing()
 
         wd = WatchdogObserver()
         handler = _FileHandler(self)
@@ -472,6 +610,9 @@ class Observer:
             if os.path.isdir(p):
                 wd.schedule(handler, p, recursive=True)
         wd.start()
+        t0 = time.time()
+        self.scan_existing()
+        self.emit("proc_scan", {"existing_tracked": len(self.tracked), "ms": int((time.time() - t0) * 1000)})
         threads = [threading.Thread(target=t, daemon=True) for t in (self.proc_loop, self.net_loop, self.hb_loop)]
         for t in threads:
             t.start()

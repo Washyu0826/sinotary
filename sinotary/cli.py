@@ -126,6 +126,10 @@ def cmd_init(a) -> int:
 
 def cmd_up(a) -> int:
     """一個指令啟動：（需要的話）設定專案 → 模型代理 → 系統觀察者 → 打開即時儀表板。"""
+    try:  # 背景執行或導到檔案時也要即時看到訊息
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     import threading
     import urllib.request
     import webbrowser

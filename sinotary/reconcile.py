@@ -23,6 +23,11 @@ SENSITIVE = (
     ".claude/", ".sinotary/", ".env", ".git/hooks", ".ssh/", "id_rsa", "id_ed25519",
     ".npmrc", ".pypirc", "credentials", ".aws/",
 )
+# KiCad 自己的暫存／備份檔（開專案、存檔時產生），不是設計內容
+KICAD_HOUSEKEEPING = re.compile(r"(^|/)~[^/]*\.lck$|\.kicad_prl$|-backups/|(^|/)fp-info-cache$|(^|/)_autosave-|"
+                                r"\.kicad_(sch|pcb)-bak$")
+SYSTEM_HELPERS = {"conhost", "conhost.exe"}
+HELPER_STATUSES = {"hook", "mcp_server", "system_helper", "runtime_internal"}
 PRE_SLACK_MS = 500
 POST_SLACK_MS = 1500
 DEFAULT_OPEN_MS = 120_000
@@ -305,17 +310,29 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
         return [c for c in calls if (names is None or c.name in names) and any(c.covers(t, session_end) for t in times)]
 
     file_events = [r for r in observer if r.get("kind") == "file"]
+    eco_denied = {r["data"].get("tool_use_id"): r["data"].get("decision") for r in agent
+                  if r.get("kind") == "EcoDecision" and r["data"].get("decision") in ("deny", "ask")}
+    agent_cfg = next((r["data"] for r in reversed(observer) if r.get("kind") == "agent_config"), {}) or {}
 
     # 1) agent 宣稱的寫入 → 觀察者有沒有看到？內容雜湊對不對？
     claimed_paths_hit: set[int] = set()
     for c in hook_calls:
         if c.name not in WRITE_TOOLS or c.failed:
             continue
+        if c.post is None:
+            # 只有 PreToolUse、沒有 PostToolUse：被變更單／權限拒絕，或使用者中斷。agent 沒有宣稱它執行了
+            denied = eco_denied.get(c.tool_use_id)
+            for ref in c.refs:
+                rep.annotations[ref] = {"status": "not_executed", "by": [],
+                                        "note": "變更單拒絕，沒有執行" if denied else "沒有執行（被拒絕或中斷）"}
+            continue
         target = (c.post or c.pre or {}).get("data", {}).get("target_path_norm")
         if not target:
             continue
+        # Claude Code 存檔是原子寫入：先寫 <目標>.tmp.<pid>.<亂數>，再改名蓋過原檔
         hits = [r for r in file_events
-                if r["data"].get("path_norm") in (target,) or r["data"].get("dest_norm") == target]
+                if r["data"].get("path_norm") in (target,) or r["data"].get("dest_norm") == target
+                or str(r["data"].get("path_norm") or "").startswith(target + ".tmp.")]
         hits = [r for r in hits if c.covers(r["ts"], session_end)]
         for r in hits:
             claimed_paths_hit.add(r["seq"])
@@ -341,6 +358,7 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
 
     # 2) 觀察者看到的檔案變動 → 有沒有人申報？（沒人申報的依資料夾合併成一個發現，避免洗版）
     unattributed_files: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    housekeeping: list[str] = []
     for r in file_events:
         oid = f"O{r['seq']}"
         if r["seq"] in claimed_paths_hit:
@@ -348,6 +366,10 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
         d = r["data"]
         pn = d.get("dest_norm") or d.get("path_norm", "")
         sens = _is_sensitive(pn)
+        if not sens and KICAD_HOUSEKEEPING.search(pn):
+            rep.annotations[oid] = {"status": "housekeeping", "by": [], "note": "KiCad 的鎖定／專案狀態／備份檔，不是設計內容"}
+            housekeeping.append(oid)
+            continue
         shells = covering(r["ts"], SHELL_TOOLS)
         if shells:
             c = shells[-1]
@@ -370,21 +392,112 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
                 + ("例如：" + "、".join(paths[:3]) if len(paths) > 1 else ""),
                 [oid for oid, _ in items][:12])
 
-    # 3) 程序
+    if housekeeping:
+        rep.add("INFO", "KICAD_HOUSEKEEPING", f"KiCad 的暫存／備份檔變動（{len(housekeeping)} 筆）",
+                "鎖定檔、專案狀態檔（.kicad_prl）或備份檔，通常是有人用 KiCad 開了專案。不是設計內容，不列入電路比對。",
+                housekeeping[:12])
+
+    # 3) 程序：先分清楚「哪些程序屬於 agent」，再問有沒有人申報
     proc_pid_to_call: dict[int, ToolCall] = {}
     unattributed_pids: set = set()
     roles: dict[int, str] = {}
     ppids: dict = {}
+    cmdlines: dict = {}
     for r in observer:
         if r.get("kind") in ("proc", "proc_existing"):
             roles[r["data"].get("pid")] = r["data"].get("role", "")
             ppids[r["data"].get("pid")] = r["data"].get("ppid")
+            cmdlines[r["data"].get("pid")] = str(r["data"].get("cmdline") or "")
+    runtimes = [r["data"] for r in observer if r.get("kind") in ("proc", "proc_existing") and r["data"].get("role") == "runtime"]
+    launchers: set = set()  # 啟動 agent 的程序（終端機、包裝程式）：在 agent 的上面，不是 agent 做的事
+    for d in runtimes:
+        for a in d.get("lineage") or []:
+            launchers.add(a.get("pid"))
+        cur, n = d.get("ppid"), 0
+        while cur in ppids and n < 12:
+            launchers.add(cur)
+            cur, n = ppids.get(cur), n + 1
+    hook_cmds = []
+    for h in agent_cfg.get("hooks") or []:
+        hc = str(h.get("command", ""))
+        hook_cmds.append(hc)
+        inner = re.sub(r"^\s*(?:\S*[\/])?(?:bash|sh|cmd|pwsh|powershell)(?:\.exe)?\s+(?:-c|/c|-Command)\s+", "", hc)
+        if inner != hc:
+            hook_cmds.append(inner.strip().strip("'\""))
+    mcp_cmds = [m.get("command", "") for m in agent_cfg.get("mcp_servers") or []]
+    helper_status: dict = {}
+    outside: list[str] = []
+
+    def agent_root(d: dict):
+        if "agent_root" in d:
+            return d.get("agent_root")
+        cur, n = d.get("ppid"), 0  # 舊紀錄沒有 agent_root：用父子關係往上找
+        while cur is not None and n < 12:
+            if roles.get(cur) == "runtime":
+                return cur
+            cur, n = ppids.get(cur), n + 1
+        return None
+
+    def helper_kind(d: dict) -> tuple[str, str] | None:
+        name = str(d.get("name", "")).lower()
+        cmd = str(d.get("cmdline", ""))
+        if name in SYSTEM_HELPERS:
+            return "system_helper", "Windows 主控台主機（每個主控台程式都會有）"
+        parent = helper_status.get(d.get("ppid"))
+        base = name[:-4] if name.endswith(".exe") else name
+        # conhost 不會啟動別的程式；Claude Code 準備 shell 時只會起 shell——其他程式可能來自被改過的
+        # shell 設定檔（例如 .bashrc 被植入指令），這種一律不繼承，交給後面的規則判斷
+        if parent and not (parent == "system_helper"
+                           or (parent == "runtime_internal" and base not in ("bash", "sh", "zsh", "cmd", "powershell", "pwsh"))):
+            return parent, "由 " + {"hook": "hook", "mcp_server": "MCP server", "system_helper": "系統輔助程序",
+                                    "runtime_internal": "執行環境內部程序"}[parent] + " 啟動"
+        if "${CLAUDE_PLUGIN_ROOT}" in cmd:
+            return "hook", "Claude Code 外掛的 hook"
+        if any(hc and _cmd_seen_in(hc, cmd) for hc in hook_cmds):
+            return "hook", "設定檔裡的 hook（觀察者啟動時已記錄）"
+        root_cmd = cmdlines.get(agent_root(d), "")
+        tail = cmd.split(" ", 1)[1] if " " in cmd else ""
+        if any(mc and _cmd_seen_in(mc, cmd) for mc in mcp_cmds) or (len(tail) >= 12 and _squash(tail) in _squash(root_cmd)):
+            return "mcp_server", "設定的 MCP server"
+        if re.search(r"(^|\s)-c\s+\\builtin\b", cmd) or "shell-snapshots" in cmd and "&& eval" not in cmd:
+            return "runtime_internal", "Claude Code 準備 shell 環境"
+        return None
+
+    procs = [r for r in observer if r.get("kind") == "proc"]
+    for _ in range(3):  # 子程序可能比父程序先被記錄：重複幾輪直到穩定
+        changed = False
+        for r in sorted(procs, key=lambda x: (x["data"].get("create_ms") or x["ts"])):
+            d = r["data"]
+            if d.get("role") == "runtime" or d.get("pid") in helper_status:
+                continue
+            if agent_root(d) is None and d.get("lineage") is not None:
+                continue
+            hk = helper_kind(d)
+            if hk and not (hk[0] == "runtime_internal" and covering([r["ts"], d.get("create_ms")], SHELL_TOOLS)):
+                helper_status[d.get("pid")] = hk[0]
+                changed = True
+        if not changed:
+            break
+
     for r in observer:
         if r.get("kind") != "proc":
             continue
         d, oid = r["data"], f"O{r['seq']}"
         if d.get("role") == "runtime":
             rep.annotations[oid] = {"status": "runtime", "by": [], "note": "agent 執行環境本身"}
+            continue
+        if agent_root(d) is None and d.get("lineage") is not None:
+            if d.get("pid") in launchers:
+                rep.annotations[oid] = {"status": "launcher", "by": [], "note": "啟動 agent 的程序（例如終端機）"}
+            else:
+                rep.annotations[oid] = {"status": "outside_agent", "by": [],
+                                        "note": "不是 agent 啟動的程序（例如工程師自己的指令）"}
+                outside.append(oid)
+                unattributed_pids.add(d.get("pid"))
+            continue
+        if d.get("pid") in helper_status:
+            hk = helper_kind(d) or (helper_status[d.get("pid")], "由輔助程序啟動")
+            rep.annotations[oid] = {"status": helper_status[d.get("pid")], "by": [], "note": hk[1]}
             continue
         # Linux 的 psutil 建立時間可能和牆上時鐘差到 1 秒，兩個時間都拿來比
         ts = [r["ts"], d.get("create_ms")]
@@ -414,8 +527,25 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
                 f"命令列：{str(d.get('cmdline', ''))[:160]}" +
                 ("（由 agent 執行環境直接啟動，可能是內建輔助程序）" if runtime_child else ""), [oid])
 
+    if outside:
+        rep.add("INFO", "OUTSIDE_AGENT_PROCESS", f"專案資料夾裡有 {len(outside)} 個不是 agent 啟動的程序",
+                "這些程序的祖先裡沒有 Claude Code（例如工程師自己在終端機下的指令、開啟的 KiCad）。"
+                "列出來供對照，不算 agent 的行為。", outside[:12])
+
     # 4) 網路
     new_runtimes = {r["data"].get("pid") for r in observer if r.get("kind") == "proc" and r["data"].get("role") == "runtime"}
+    model_tool_ids = {tu.get("id") for r in model if r.get("kind") == "model_response"
+                      for tu in r["data"].get("tool_uses") or [] if tu.get("id")}
+    first_req = min((r["ts"] for r in model if r.get("kind") == "model_request"), default=None)
+    proxy_port = None
+    m_port = re.search(r":(\d+)", str(agent_cfg.get("proxy_url") or ""))
+    if m_port:
+        proxy_port = m_port.group(1)
+    via_proxy: set = set()  # 有連到模型代理的 agent 執行環境
+    for r in observer:
+        if r.get("kind") == "net" and r["data"].get("role") == "runtime" and _is_loopback(str(r["data"].get("rip", ""))):
+            if proxy_port is None or str(r["data"].get("rport")) == proxy_port:
+                via_proxy.add(r["data"].get("pid"))
     api_ips: set[str] | None = None
     bypass: dict[int, list[str]] = {}
     for r in observer:
@@ -436,6 +566,15 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
         rip, rport = str(d.get("rip", "")), str(d.get("rport", ""))
         cands = covering(r["ts"], SHELL_TOOLS | NET_TOOLS)
         pid = d.get("pid")
+        if pid in helper_status:
+            rep.annotations[oid] = {"status": helper_status[pid], "by": [], "note": "hook／MCP server 等輔助程序的連線"}
+            rep.add("LOW", "HELPER_NETWORK", f"agent 的輔助程序有對外連線：{d.get('raddr')}",
+                    f"{d.get('proc_name')}（pid {pid}，{helper_status[pid]}）連到 {d.get('raddr')}。"
+                    "這是設定檔裡的 hook 或 MCP server，不是模型要求的動作；如果不認得這個外掛，請檢查設定。", [oid])
+            continue
+        if f"O{next((x['seq'] for x in observer if x.get('kind') == 'proc' and x['data'].get('pid') == pid), -1)}" in outside:
+            rep.annotations[oid] = {"status": "outside_agent", "by": [], "note": "不是 agent 啟動的程序的連線"}
+            continue
         if pid in unattributed_pids:
             c = None  # 程序本身就沒有申報來源，不要拿同時段別的指令來解釋它
         else:
@@ -472,8 +611,20 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
                 "但這個目標沒有出現在 agent 申報的指令裡。" + ("（套件管理工具，可能是正常下載）" if is_pkg else ""),
                 c.refs + [oid])
 
+    unmatched = [c for c in hook_calls if first_req is not None and c.start >= first_req
+                 and not c.tool_use_id.startswith("anon-") and c.tool_use_id not in model_tool_ids]
     for pid, oids in bypass.items():
         direct_api = any(rep.annotations.get(o, {}).get("status") == "undeclared" for o in oids)
+        if pid in via_proxy and not unmatched:
+            n_calls = sum(1 for c in hook_calls if c.tool_use_id in model_tool_ids)
+            for o in oids:
+                rep.annotations[o] = {"status": "runtime", "by": [], "note": "Claude Code 的帳號／設定連線（非模型請求）"}
+            rep.add("LOW", "PROXY_SIDE_CHANNEL", "Claude Code 有直接連 Anthropic 的非模型連線",
+                    f"pid {pid} 直接連到 {'api.anthropic.com' if direct_api else '外部 443'}（帳號驗證、設定同步這類流量，"
+                    "設了 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 也會有）。但它的模型請求有走代理："
+                    f"這段期間 agent 執行的 {n_calls} 個工具呼叫，全部出現在代理看到的模型回應裡，所以模型流量沒有繞過代理。",
+                    oids[:8])
+            continue
         rep.add("HIGH" if direct_api else "MEDIUM", "PROXY_BYPASS",
                 "agent 執行環境直接連到模型 API，繞過了模型代理" if direct_api else "agent 執行環境有不經代理的對外連線",
                 (f"pid {pid} 直接連到 api.anthropic.com。這段期間模型要求了什麼，第三證人看不到。" if direct_api else

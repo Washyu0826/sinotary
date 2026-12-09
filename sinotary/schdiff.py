@@ -94,6 +94,8 @@ def components_in(text: str, file: str = "") -> dict[str, dict]:
             if pa and len(pa) >= 3 and not hidden and _val(pr[1]) in ("Reference", "Value"):
                 pts.append((float(pa[1]), float(pa[2])))
         out[uid] = {"uuid": uid, "ref": ref, "value": props.get("Value"), "footprint": props.get("Footprint"),
+                    # 其他屬性（料號、描述、Datasheet…）：AI 常順手更新，要能認出是「改這顆元件」
+                    "props": {k: v for k, v in props.items() if k not in ("Reference", "Value", "Footprint")},
                     "at": pts[0] if pts else None, "pts": pts,
                     "lib_id": _val(_first(sym, "lib_id")[1]), "file": file,
                     "dnp": any(_head(c) == "dnp" and len(c) > 1 and c[1] == "yes" for c in sym[1:] if isinstance(c, list))}
@@ -112,7 +114,7 @@ _COMP_CACHE: dict[tuple, dict] = {}
 
 def project_components(design_dir: Path) -> dict[str, dict]:
     """專案裡所有電路圖的元件。依檔案內容快取（解析一份大電路圖要 1 秒以上，雜湊只要幾毫秒），回傳複本。"""
-    files = [p for p in sorted(Path(design_dir).rglob("*.kicad_sch")) if not any(part in SKIP_DIRS for part in p.parts)]
+    files = _design_glob(design_dir, "*.kicad_sch")
     key = _content_key(files)
     if key and key in _COMP_CACHE:
         return copy.deepcopy(_COMP_CACHE[key])
@@ -156,6 +158,10 @@ def diff_components(a: dict, b: dict) -> dict:
         for k in ("ref", "value", "inst_value", "footprint", "dnp"):
             if x.get(k) != y.get(k) and not (k == "inst_value" and y.get(k) is None):
                 fields[k] = [x.get(k), y.get(k)]
+        px, py = x.get("props") or {}, y.get("props") or {}
+        if px != py:
+            keys = sorted(k for k in set(px) | set(py) if px.get(k) != py.get(k))
+            fields["props"] = [{k: px.get(k) for k in keys}, {k: py.get(k) for k in keys}]
         if fields:
             changed.append({"uuid": u, "ref": y.get("ref"), "file": y.get("file"), "fields": fields})
     key = lambda c: c.get("ref") or ""
@@ -183,28 +189,47 @@ def _find_kicad_cli() -> str | None:
     exe = shutil.which("kicad-cli")
     if exe:
         return exe
-    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"):
-        # 任何已安裝的版本（KiCad 7 以上），新版優先：C:\Program Files\KiCad\<版本>in\kicad-cli.exe
-        found = []
+    # 任何已安裝的版本（KiCad 7 以上），新版優先。
+    # 全機安裝：C:\Program Files\KiCad\<版本>in；只裝給目前使用者（winget 預設）：%LOCALAPPDATA%\Programs\KiCad\<版本>in
+    bases = [os.environ.get("ProgramFiles", r"C:\Program Files"), r"C:\Program Files"]
+    if os.environ.get("LOCALAPPDATA"):
+        bases.append(os.path.join(os.environ["LOCALAPPDATA"], "Programs"))
+    found = []
+    for base in bases:
         for p in (Path(base) / "KiCad").glob("*/bin/kicad-cli.exe"):
             try:
                 ver = tuple(int(x) for x in p.parent.parent.name.split(".") if x.isdigit())
             except ValueError:
                 ver = ()
             if ver and ver[0] >= 7:
-                found.append((ver, p))
-        if found:
-            return str(max(found)[1])
-    return None
+                found.append((ver, str(p)))
+    return max(found)[1] if found else None
+
+
+def _design_glob(design_dir: Path, pattern: str) -> list[Path]:
+    """設計資料夾裡符合樣式的檔案，略過 .git、.sinotary 等資料夾。
+
+    只看「相對於設計資料夾」的路徑：快照本身就放在 ~/.sinotary/... 底下，
+    用絕對路徑判斷會把整份快照都略過（讀到 0 顆元件）。
+    """
+    base = Path(design_dir)
+    out = []
+    for p in sorted(base.rglob(pattern)):
+        try:
+            rel = p.relative_to(base).parts
+        except ValueError:
+            rel = p.parts
+        if not any(part in SKIP_DIRS for part in rel[:-1]):
+            out.append(p)
+    return out
 
 
 def root_sheet(design_dir: Path) -> Path | None:
-    pros = sorted(Path(design_dir).rglob("*.kicad_pro"))
-    for pro in pros:
+    for pro in _design_glob(design_dir, "*.kicad_pro"):
         sch = pro.with_suffix(".kicad_sch")
         if sch.exists():
             return sch
-    schs = sorted(Path(design_dir).rglob("*.kicad_sch"))
+    schs = _design_glob(design_dir, "*.kicad_sch")
     return schs[0] if schs else None
 
 
@@ -224,7 +249,7 @@ def netlist(design_dir: Path) -> dict[str, list[str]] | None:
     exe, root = kicad_cli(), root_sheet(design_dir)
     if not exe or not root:
         return None
-    key = _content_key(sorted(Path(design_dir).rglob("*.kicad_sch")))
+    key = _content_key(_design_glob(design_dir, "*.kicad_sch"))
     key = (str(Path(root).resolve()),) + key if key else None
     if key and key in _NET_CACHE:
         return {k: list(v) for k, v in _NET_CACHE[key].items()}
@@ -237,11 +262,28 @@ def netlist(design_dir: Path) -> dict[str, list[str]] | None:
     return nets
 
 
+# kicad-cli 開專案時會在專案資料夾留下鎖定檔、改寫 .kicad_prl。SiNotary 不能動使用者的專案，
+# 所以把算 netlist 需要的檔案複製到暫存資料夾再跑（工程師同時開著 KiCad 也不會互相卡住）。
+_NETLIST_INPUTS = ("*.kicad_sch", "*.kicad_pro", "*.kicad_sym", "*-cache.lib", "sym-lib-table")
+
+
 def _netlist_uncached(exe: str, root: Path) -> dict[str, list[str]] | None:
+    root = Path(root)
     with tempfile.TemporaryDirectory() as d:
+        work = Path(d) / "design"
+        work.mkdir()
+        base = root.parent
+        for pat in _NETLIST_INPUTS:
+            for f in base.rglob(pat):
+                rel = f.relative_to(base)
+                if any(part in SKIP_DIRS for part in rel.parts[:-1]) or len(rel.parts) > 4:
+                    continue
+                dst = work / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst)
         out = Path(d) / "out.net"
-        r = subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(root)],
-                           capture_output=True, text=True, timeout=120)
+        r = subprocess.run([exe, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out),
+                            str(work / root.name)], capture_output=True, text=True, timeout=120, cwd=d)
         if r.returncode != 0 or not out.exists():
             return None
         tree = parse_sexpr(out.read_text(encoding="utf-8", errors="ignore"))

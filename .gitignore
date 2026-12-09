@@ -12,3 +12,6 @@ sinotary-doctor.json
 .env
 demo/_run*.log
 *.ptau
+
+# kicad-cli 在目前資料夾留下的設定
+KiCad/

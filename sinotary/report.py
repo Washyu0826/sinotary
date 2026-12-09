@@ -222,12 +222,24 @@ def _validate(raw: dict, ids: set[str]) -> tuple[dict, int]:
 SEV_ZH = {"CRITICAL": "嚴重", "HIGH": "高", "MEDIUM": "中", "LOW": "低", "INFO": "資訊"}
 
 
+ISSUE_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM")
+
+
 def template_report(recon: dict) -> dict:
     fs = recon["findings"]
-    if not fs:
-        return {"headline": "證人的說法一致，沒有發現異常。", "narrative": [], "root_cause": None,
-                "recommendations": ["持續保留紀錄，定期做外部錨定。"]}
-    top = fs[0]
+    issues = [f for f in fs if f["severity"] in ISSUE_SEVERITIES]
+    if not issues:
+        changed = next((f for f in fs if f["type"] == "DESIGN_CHANGED"), None)
+        eco = next((f for f in fs if f["type"] == "ECO_ISSUED"), None)
+        if changed and eco:
+            head = f"符合變更單：{changed['title'].replace('電路實際變更：', '')}，都在 {eco['title'].split('：')[0]} 的範圍內，沒有越權或異常。"
+        else:
+            head = "證人的說法一致，沒有發現異常。"
+        return {"headline": head,
+                "narrative": [{"text": f"【{SEV_ZH.get(f['severity'], f['severity'])}】{f['title']}：{f['detail']}",
+                               "cites": [f["id"]] + f["refs"][:6]} for f in fs[:12]],
+                "root_cause": None, "recommendations": ["持續保留紀錄，定期做外部錨定。"]}
+    top = issues[0]
     narrative = [{"text": f"【{SEV_ZH.get(f['severity'], f['severity'])}】{f['title']}：{f['detail']}",
                   "cites": [f["id"]] + f["refs"][:6]} for f in fs[:12]]
     recs = []
@@ -242,7 +254,7 @@ def template_report(recon: dict) -> dict:
         recs.append("寫入內容與申報不符：以磁碟上的實際內容為準重新審查。")
     if not recs:
         recs.append("逐一檢視上方的發現，確認是否為使用者本人的操作。")
-    return {"headline": f"發現 {len(fs)} 個不一致，最嚴重的是：{top['title']}",
+    return {"headline": f"發現 {len(issues)} 個需要注意的問題，最嚴重的是：{top['title']}",
             "narrative": narrative, "root_cause": None, "recommendations": recs}
 
 

@@ -148,6 +148,31 @@ finally:
         else:
             os.environ[_k] = _v
 
+print("== 真實環境抓到的 bug（2026-12-10 用真 Claude Code 測出來的） ==")
+_hidden = TMP / ".sinotary" / "snap"     # 真實使用時快照放在 ~/.sinotary/... 底下
+shutil.copytree(PROJ / "hardware", _hidden / "hardware")
+check("快照路徑含 .sinotary 仍讀得到元件（以前讀到 0 顆 → 唯讀變更單、整份料表被當成新增）",
+      len(schdiff.project_components(_hidden)) == len(comps) > 0, str(len(schdiff.project_components(_hidden))))
+import subprocess  # noqa: E402
+_payload = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "把 R42 改成 22", "cwd": str(PROJ),
+                       "session_id": "enc-test"}, ensure_ascii=False).encode("utf-8")
+_env = {**os.environ, "PYTHONIOENCODING": "cp950", "PYTHONUTF8": "0"}   # 模擬 Windows 中文系統的字碼頁
+_r = subprocess.run([sys.executable, "-m", "sinotary.hook"], input=_payload, capture_output=True, cwd=str(PROJ),
+                    env=_env, timeout=120)
+try:
+    _out = json.loads(_r.stdout.decode("ascii"))
+except Exception as _e:
+    _out = {"error": repr(_e), "stdout": _r.stdout[:200]}
+check("hook 在 cp950 環境下輸出純 ASCII 的 JSON，中文與 emoji 不會變亂碼或讓 hook 崩潰",
+      _r.returncode == 0 and "📋" in str(_out.get("systemMessage", "")), str(_out)[:300])
+_i = fe.find('(property "Reference" "R42"')
+_blk = fe[_i:fe.find("\n  )\n", _i)]
+_m = list(re.finditer(r'\(property "(?!Reference|Value|Footprint)([^"]+)" "([^"]*)"', _blk))[-1]
+_old = _blk[:_m.end()]
+_ops = eco.classify("Edit", {"file_path": str(FE), "old_string": _old, "new_string": _old[:-1] + '-X"'})
+check("改 R42 的料號／描述等屬性 → 認得出是 R42 的 value 動作（不是「認不出的修改」）",
+      [(o["kind"], o["ref"]) for o in _ops] == [("value", "R42")], str(_ops))
+
 print("== 變更單：開單、判定、核准 ==")
 e, how = eco.issue(ST, PROJ, PROMPT if HAVE_NET else "把 R42 改成 22")
 check("開單 AI-ECO-001 並存快照", how == "issued" and e["id"] == "AI-ECO-001" and e.get("snapshot"))

@@ -101,6 +101,17 @@ def _eco(event: str, project_dir: str, payload: dict) -> dict | None:
     return None
 
 
+def _emit(obj: dict) -> None:
+    """回給 Claude Code 的 JSON 一律用 ASCII（中文寫成 JSON 的 unicode 跳脫序列）。
+
+    Windows 上 hook 的 stdout 預設是系統字碼頁（cp950），Claude Code 卻用 UTF-8 讀：
+    直接寫中文會變成亂碼，遇到 emoji 甚至會丟 UnicodeEncodeError，整段輸出消失。
+    """
+    data = json.dumps(obj, ensure_ascii=True).encode("ascii")
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
 def build_record(payload: dict) -> dict:
     data = {k: payload[k] for k in KEEP_FIELDS if k in payload}
     ti = payload.get("tool_input") or {}
@@ -153,8 +164,7 @@ def main() -> int:
             except Exception:
                 pass
         if out:
-            sys.stdout.write(json.dumps(out, ensure_ascii=False))
-            sys.stdout.flush()
+            _emit(out)
 
         # 當場質問：AI 要結束這一輪時，比對它的回報和電路實際變更；同一輪只問一次
         if event == "Stop" and cfg.get("claim_challenge", True) and not payload.get("stop_hook_active"):
@@ -166,8 +176,7 @@ def main() -> int:
             if res:
                 chain.append(agent_log_path(project_dir), "ClaimChallenge",
                              {"undisclosed": res["undisclosed"], "claimed": res["claimed"], "source": res["source"]})
-                sys.stdout.write(json.dumps({"decision": "block", "reason": res["reason"]}, ensure_ascii=False))
-                sys.stdout.flush()
+                _emit({"decision": "block", "reason": res["reason"]})
     except Exception:
         try:
             with open(home_dir() / "hook_errors.log", "a", encoding="utf-8") as f:
