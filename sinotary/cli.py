@@ -191,7 +191,7 @@ def cmd_doctor(a) -> int:
 
 def cmd_gateway(a) -> int:
     from . import onprem_gateway
-    onprem_gateway.serve(a.port, a.backend, a.model, a.simulated, a.key, a.bind, a.duration)
+    onprem_gateway.serve(a.port, a.backend, a.model, a.simulated, a.key, a.bind, a.duration, a.runtime)
     return 0
 
 
@@ -536,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--key", default=None, help="閘道簽章金鑰檔（預設 ~/.sinotary-gateway/gateway_key.pem）")
     s.add_argument("--simulated", action="store_true", help="模擬模式：硬體自述明確標示為模擬")
     s.add_argument("--duration", type=float, default=None)
+    s.add_argument("--runtime", default=None, help="推論引擎說明，寫進硬體自述（例如 \"llama.cpp ROCm b1403\"）")
     s.set_defaults(fn=cmd_gateway)
 
     s = sub.add_parser("proxy", help="啟動模型 API 攔截代理（第三證人，fail-closed）")

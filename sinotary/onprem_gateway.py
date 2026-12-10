@@ -40,10 +40,11 @@ def _run(cmd: list[str]) -> str:
         return ""
 
 
-def hardware_info(simulated: bool = False) -> dict:
+def hardware_info(simulated: bool = False, runtime: str | None = None) -> dict:
     if simulated:
-        return {"gpu": "SIMULATED（模擬地端端點，非真實 GPU）", "rocm": None, "host": socket.gethostname(),
-                "simulated": True}
+        sim = {"gpu": "SIMULATED（模擬地端端點，非真實 GPU）", "rocm": None, "host": socket.gethostname(),
+               "simulated": True}
+        return {**sim, "runtime": runtime} if runtime else sim
     gpu, vram, rocm = None, None, None
     if shutil.which("rocm-smi"):
         out = _run(["rocm-smi", "--showproductname", "--showmeminfo", "vram", "--json"])
@@ -61,26 +62,36 @@ def hardware_info(simulated: bool = False) -> dict:
                 gpu = line.split(":", 1)[1].strip()
                 if gpu and "Processor" not in gpu:
                     break
-    for p in ("/opt/rocm/.info/version", "/opt/rocm/.info/version-dev"):
+    import glob
+    for p in ["/opt/rocm/.info/version", "/opt/rocm/.info/version-dev", *sorted(glob.glob("/opt/rocm-*/.info/version"))]:
         try:
             rocm = Path(p).read_text().strip()
             break
         except OSError:
             continue
-    return {"gpu": gpu or "unknown", "vram": vram, "rocm": rocm, "host": socket.gethostname(),
+    if not rocm and shutil.which("amd-smi"):
+        # 容器常沒有 /opt/rocm 版本檔；amd-smi version 會印「ROCm version: x.y.z」
+        for part in _run(["amd-smi", "version"]).replace("|", "\n").splitlines():
+            if "ROCm version" in part and ":" in part:
+                rocm = part.split(":", 1)[1].strip() or None
+                break
+    info = {"gpu": gpu or "unknown", "vram": vram, "rocm": rocm, "host": socket.gethostname(),
             "os": platform.platform(), "simulated": False}
+    if runtime:
+        info["runtime"] = runtime  # 推論引擎（管理者自填，同樣只是伺服器自述）
+    return info
 
 
 class Gateway(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, port: int, backend: str, model: str | None, simulated: bool, key_path: Path,
-                 bind: str = "0.0.0.0"):
+                 bind: str = "0.0.0.0", runtime: str | None = None):
         super().__init__((bind, port), Handler)
         from .signer import SoftwareEcdsaSigner
         self.backend = backend.rstrip("/")
         self.model = model
-        self.hw = hardware_info(simulated)
+        self.hw = hardware_info(simulated, runtime)
         self.signer = SoftwareEcdsaSigner(key_path)
         self.count = 0
 
@@ -181,12 +192,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port: int, backend: str, model: str | None, simulated: bool = False, key: str | None = None,
-          bind: str = "0.0.0.0", duration: float | None = None) -> None:
+          bind: str = "0.0.0.0", duration: float | None = None, runtime: str | None = None) -> None:
     key_path = Path(key or Path.home() / ".sinotary-gateway" / "gateway_key.pem")
     key_path.parent.mkdir(parents=True, exist_ok=True)
-    gw = Gateway(port, backend, model, simulated, key_path, bind)
+    gw = Gateway(port, backend, model, simulated, key_path, bind, runtime)
     print(f"SiNotary 地端閘道：{bind}:{port} → {backend}")
-    print(f"  硬體：{gw.hw.get('gpu')}  VRAM {gw.hw.get('vram')}  ROCm {gw.hw.get('rocm')}")
+    print(f"  硬體：{gw.hw.get('gpu')}  VRAM {gw.hw.get('vram')}  ROCm {gw.hw.get('rocm') or '（偵測不到）'}"
+          + (f"  推論引擎 {runtime}" if runtime else ""))
     print(f"  模型：{model or '（照 client 指定）'}")
     print(f"  閘道公鑰（設成工程師電腦的 SINOTARY_ONPREM_PUBKEY）：{gw.signer.public_b64()}")
     sys.stdout.flush()
