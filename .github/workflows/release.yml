@@ -53,16 +53,27 @@ jobs:
           mkdir C:\sinotary-smoke
           dist\sinotary.exe --project C:\sinotary-smoke init --signer ecdsa
         shell: cmd
+      - name: Demo smoke test (offline, simulated agent)
+        run: |
+          dist\sinotary.exe demo --no-open --out C:\sinotary-demo
+          if not exist C:\sinotary-demo\_run_hackrf\report.html exit /b 1
+        shell: cmd
+      - name: SHA-256
+        run: (Get-FileHash dist\sinotary.exe -Algorithm SHA256).Hash.ToLower() + "  sinotary.exe" | Out-File -Encoding ascii dist\sinotary.exe.sha256
+        shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: sinotary-windows
-          path: dist/sinotary.exe
+          path: |
+            dist/sinotary.exe
+            dist/sinotary.exe.sha256
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/sinotary.exe
+            dist/sinotary.exe.sha256
             zk/eco_scope.zkey
             zk/eco_scope.wasm
             zk/verification_key.json
