@@ -101,6 +101,10 @@ def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict],
         diff = schdiff.design_diff(before, after)
         item["settle"] = eco_mod.settle(e, diff)
         item["components"] = diff["components"]  # 這一句指令期間的元件變更：拿來和這一輪的 AI 回報比對
+        try:  # 範圍與鄰近元件的接腳網路：儀表板的「網表檢查」用來列出一小段 SPICE 格式的網表
+            item["netlist"] = schdiff.excerpt(after, [x.get("ref") for x in e.get("scope") or []], e.get("context") or [])
+        except Exception:
+            item["netlist"] = None
         # ---- 零知識證明 ----
         if not zk:  # 即時儀表板：Poseidon 承諾要好幾秒，跳過
             item["zk"] = None

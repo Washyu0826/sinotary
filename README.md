@@ -2,6 +2,10 @@
 
 **讓 AI agent 安全地碰你的機密電路設計。**
 
+![真機第一幕對帳：只有 R42 由 18 改為 22，符合變更單](docs/img/dashboard-act1.png)
+
+*真機紀錄（Windows 11＋Claude Code＋KiCad 10，HackRF One 的複本）。畫面上的「工程師已確認」是測試工具代按，真人點擊尚未驗證。*
+
 工程師想用 Claude Code 這類 coding agent 改電路圖，資安卻只能「全面禁止」或「睜一隻眼閉一隻眼」。
 SiNotary 給第三條路：AI 可以在機密設計上工作，但——
 

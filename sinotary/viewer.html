@@ -407,6 +407,15 @@
     .top{position:static} .tl,.findings{height:auto} .tl-body,.fl{overflow:visible;max-height:none}
     .btn,.jump,.tools{display:none}
   }
+  /* ---------- 網表檢查（SPICE 清單檔風格；只用文字顏色表達狀態） ---------- */
+  .lis-box{padding:12px 14px 14px;border-top:1px solid var(--line)}
+  .lis-box h3{margin:0 0 8px;font-size:12px;font-weight:650;color:var(--muted)}
+  .lis-box h3 small{margin-left:8px;font-weight:400;font-size:11.5px}
+  .lis{margin:0;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--bg-2);font:12px/1.75 var(--mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+  .lis + .lis{margin-top:10px}
+  .lis .l{display:block}
+  .lis .c{color:var(--muted)}
+  .lis .e{color:var(--bad-ink);padding-left:10ch;text-indent:-10ch}
 </style>
 </head>
 <body>
@@ -1108,7 +1117,101 @@ function designHTML(D){
         <h3 style="margin-top:14px">AI 變更審查 · ${esc(gen)} ${rv.risk ? `<span class="tag ${rv.risk === "high" ? "bad" : rv.risk === "medium" ? "wait" : "ok"}">風險 ${({high:"高", medium:"中", low:"低"})[rv.risk] || esc(rv.risk)}</span>` : ""}</h3>
         ${rv.summary ? `<p style="margin:0 0 6px;font-weight:600">${esc(rv.summary)}</p>` : ""}${pts ? `<ol style="margin:0;padding-left:20px;font-size:12.5px;color:var(--ink-2)">${pts}</ol>` : ""}
         ${rv.note ? `<p class="note">${esc(rv.note)}</p>` : ""}${!rv.summary && !pts && !rv.note ? `<p class="note">即時版只列電路事實；LLM 審查在正式報告（sinotary bundle）裡產生。</p>` : ""}</div></div>
-  </section>`;
+  ${lisHTML(D)}</section>`;
+}
+// ---- 網表檢查（SPICE 格式）：每一行都由 bundle 裡的資料產生，不補任何沒有的欄位；沒有執行電路模擬 ----
+function lisHTML(D){
+  const df = D.diff || {}, items = (D.eco || {}).ecos || [], dcomps = df.components || {};
+  const hasDiff = ["changed", "removed", "added"].some(k => (dcomps[k] || []).length);
+  if (!items.length && !hasDiff) return "";
+  // 節點名稱照 KiCad 匯出 SPICE 的寫法：( ) 空白 逗號 → _，GND → 0
+  const spn = n => { const s = String(n); return s === "GND" ? "0" : s.replace(/[() ,]/g, "_"); };
+  const SC = {f:"f", p:"p", n:"n", u:"u", "µ":"u", "μ":"u", m:"m", k:"k", K:"k", M:"meg", G:"g", meg:"meg"};
+  const spv = v => {   // 數值改成 SPICE 寫法（10nF → 10n、1M → 1meg、4k7 → 4.7k）；認不得的（例如型號）原樣保留
+    const s = String(v == null ? "" : v).trim();
+    let m = s.match(/^([0-9]+(?:[.][0-9]+)?) *(meg|[fpnuµμmkKMG])? *(?:F|H|Ω|ohms?|R)?$/);
+    if (m) return m[1] + (m[2] ? SC[m[2]] : "");
+    m = s.match(/^([0-9]+)([RkKM])([0-9]+)$/);
+    if (m) return m[1] + "." + m[3] + (m[2] === "R" ? "" : SC[m[2]]);
+    return s;
+  };
+  const ctx = {};
+  (df.context || []).forEach(x => { if (x && x.ref) ctx[x.ref] = x; });
+  const pinNets = ref => {   // 這顆元件每支接腳接的 net；只取 netlist 資料裡有的
+    const pins = {};
+    ((ctx[ref] || {}).nets || []).forEach(n => (n.pins || []).forEach(p => { const s = String(p); if (n.net && s.startsWith(ref + ".")) pins[s.slice(ref.length + 1)] = n; }));
+    return Object.keys(pins).sort((a, b) => a.localeCompare(b, undefined, {numeric:true})).map(k => pins[k]);
+  };
+  // 元件行：名稱 節點… 值。R／C／L 兩端元件直接用編號；其他元件用子電路寫法（X 開頭，節點依接腳編號排列）。沒有節點資料就不列節點欄
+  const head = (ref, nodes) => [(/^[RCL][0-9]+$/.test(ref) && (nodes.length === 2 || !nodes.length) ? ref : "X" + ref), nodes.join("  ")];   // [名稱, 節點]
+  const ACT = {value:"value only", move:"move", add_remove:"add/remove", rewire:"rewire"};
+  const L = (t, cls) => `<span class="l${cls ? " " + cls : ""}">${esc(t) || " "}</span>`;
+  const val = v => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  const lists = (items.length ? items : [null]).map((it, idx) => {
+    const e = it ? (it.eco || {}) : null, st = it ? it.settle : null, last = !it || idx === items.length - 1;
+    const comps = (it && it.components) || (last ? dcomps : {}), byRef = {};
+    (comps.changed || []).forEach(c => { byRef[c.ref] = {t:"changed", c}; });
+    (comps.removed || []).forEach(c => { byRef[c.ref] = {t:"removed", c}; });
+    (comps.added || []).forEach(c => { byRef[c.ref] = {t:"added", c}; });
+    const out = [L(`****** sinotary netlist check ******${e && e.id ? "  " + e.id : ""}`)];
+    [...new Set(Object.values(byRef).map(x => x.c.file).filter(Boolean))].forEach(f => out.push(L(`* file   ${f}`, "c")));
+    out.push(L(e ? `* scope  ${e.readonly ? "read-only" : ((e.scope || []).map(s => s.ref).join(" ") || "-") + " (" + ((e.actions || []).map(a => ACT[a] || a).join(", ") || "-") + ")"}` : "* scope  none (no AI-ECO)", "c"));
+    out.push(L(""));
+    const rows = [], notes = [], errs = [], shown = [];
+    const nl = it && Array.isArray(it.netlist) && it.netlist.length ? it.netlist : null, elNodes = {};   // bundle 裡的網表摘錄：範圍＋只能看的鄰近元件，每支接腳接的 net
+    (nl || []).forEach(el => { if (el && el.ref) elNodes[el.ref] = (el.pins || []).map(p => spn(p[1])); });
+    const nodesFor = ref => elNodes[ref] || pinNets(ref).map(n => spn(n.net));
+    const chg = (ref, verdict) => {   // 一顆被變動的元件：改值列成一行（值是修改後的，行內註解寫 舊 -> 新）
+      const x = byRef[ref];
+      if (!x) return false;
+      const nodes = nodesFor(ref), tail = verdict ? "   " + verdict : "";
+      if (x.t === "removed"){ const h = head(ref, nodes); rows.push([["* " + h[0], h[1]], spv(x.c.value), "$ removed" + tail]); shown.push(ref); return true; }
+      if (x.t === "added"){ rows.push([head(ref, nodes), spv(x.c.value), "$ added" + tail]); shown.push(ref); return true; }
+      const f = x.c.fields || {}, v = f.value || f.inst_value;
+      if (v){ rows.push([head(ref, nodes), spv(v[1]), "$ " + spv(v[0]) + " -> " + spv(v[1]) + tail]); shown.push(ref); }
+      Object.keys(f).filter(k => k !== "value" && k !== "inst_value").forEach(k => notes.push(`* ${ref}  ${k}: ${val((f[k] || [])[0])} -> ${val((f[k] || [])[1])}${verdict ? "    $ " + verdict : ""}`));
+      return !!v || Object.keys(f).length > 0;
+    };
+    if (st){
+      (st.within || []).forEach(w => { if (!chg(w.ref, "in scope")) notes.push(`* ${w.ref || "-"}  ${w.what || w.kind || ""}    $ in scope`); });
+      (st.outside || []).forEach(w => errs.push([`**error** ${w.ref ? w.ref + ": " : ""}${w.what || w.kind || ""} -- 不在 ${e.id || "變更單"} 的範圍內`]));
+    } else Object.keys(byRef).forEach(r => chg(r, ""));
+    (nl || []).forEach(el => {   // 其餘的範圍內與只能看的元件，照網表摘錄各列一行
+      if (!el || !el.ref || shown.includes(el.ref) || (byRef[el.ref] && byRef[el.ref].t === "removed")) return;
+      rows.push([head(el.ref, elNodes[el.ref]), spv(el.value), "$ " + (el.role === "scope" ? (byRef[el.ref] ? "in scope" : "in scope, untouched") : "read-only")]); });
+    const wn = Math.max(0, ...rows.map(r => r[0][0].length)), w0 = Math.max(0, ...rows.filter(r => r[0][1].length <= 40).map(r => r[0][1].length)), w1 = Math.max(0, ...rows.map(r => r[1].length));
+    rows.forEach(r => out.push(L(`${r[0][0].padEnd(wn)}  ${r[0][1] ? r[0][1].padEnd(w0) + "  " : ""}${r[1].padEnd(w1)}    ${r[2]}`)));
+    notes.forEach(t => out.push(L(t, "c")));
+    // 同一個節點上還接了誰（netlist 事實；只有一支接腳的資料，所以寫成註解，不寫成元件行）
+    if (!nl) shown.forEach(ref => pinNets(ref).forEach(n => { const more = (n.size || 0) - (n.pins || []).length - (n.others || []).length;
+      out.push(L(`* net ${spn(n.net)}: ${[...(n.pins || []), ...(n.others || []).map(o => o.node + (o.value ? "(" + spv(o.value) + ")" : ""))].join(" ")}${more > 0 ? " ...(+" + more + ")" : ""}`, "c")); }));
+    if (!rows.length && !notes.length) out.push(L("* no component change", "c"));
+    if (st && (st.scope_untouched || []).length) out.push(L(`* untouched  ${st.scope_untouched.join(" ")}`, "c"));
+    if (last) (df.nets || []).filter(n => (n.lost || []).length || (n.gained || []).length).forEach(n =>
+      out.push(L(`* net-change ${spn(n.net)}:${(n.lost || []).length ? " lost " + n.lost.join(" ") : ""}${(n.gained || []).length ? " gained " + n.gained.join(" ") : ""}`, "c")));
+    const denies = it ? (it.decisions || []).filter(d => d.decision === "deny") : [], groups = [];
+    for (const d of denies){
+      const what = String(d.evidence || (d.ops || []).map(o => `${o.what || ""} ${o.ref || ""}`.trim()).join("；") || d.tool || "");
+      const key = what + "|" + (d.enforced !== false);
+      let g = groups.find(x => x.key === key);
+      if (!g) groups.push(g = {key, what, d, n:0});
+      g.n++;
+    }
+    groups.forEach(g => { const d = g.d;
+      const why = ((d.ops || []).find(o => o.why) || {}).why || (String(d.reason || "").split("——")[1] || "").split("。")[0];
+      errs.push([`**error** ${d.tool || "tool"} ${d.enforced !== false ? "blocked" : "not blocked (audit mode)"} -- ${g.what}${g.n > 1 ? "  (x" + g.n + ")" : ""}`,
+        why ? why + (d.also === "hidden_instruction" ? "（出自隱藏指令）" : "") : ""]); });
+    if (errs.length){ out.push(L("")); errs.forEach(x => { out.push(L(x[0], "e")); if (x[1]) out.push(L("*         " + x[1], "e")); }); }
+    const enforced = denies.filter(d => d.enforced !== false).length, audit = denies.length - enforced;
+    const nin = st ? (st.within || []).length : 0, nout = st ? (st.outside || []).length : 0;
+    let tail;
+    if (!it) tail = `job concluded: ${Object.keys(byRef).length} component change(s), no AI-ECO to check against`;
+    else if (!st) tail = `job not concluded -- 沒有開單時的快照，無法結案比對${denies.length ? "；" + enforced + " blocked" : ""}`;
+    else tail = `job concluded: ${nin} in-scope change${nin === 1 ? "" : "s"}, ` + (nout || denies.length ? `${nout} out-of-scope, ${enforced} blocked${audit ? ", " + audit + " not blocked (audit mode)" : ""}` : "0 errors");
+    out.push(L("")); out.push(L(`***** ${tail} *****`));
+    return `<pre class="lis" aria-label="網表檢查清單">${out.join("")}</pre>`;
+  });
+  return `<div class="lis-box" id="lis"><h3>網表檢查（SPICE 格式）<small>由設計差異、變更單範圍與攔截紀錄產生；沒有執行電路模擬</small></h3>${lists.join("")}</div>`;
 }
 function reportHTML(rep){
   const narrative = (rep.narrative || []).map(s => `<li>${esc(s.text)} ${chips(s.cites)}</li>`).join("");

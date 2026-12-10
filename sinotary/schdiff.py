@@ -494,6 +494,31 @@ def neighborhood(comps: dict, nets_before: dict | None, ca: dict) -> list[dict]:
     return out
 
 
+def excerpt(design_dir: Path, scope_refs: list[str], context_refs: list[str], limit: int = 40) -> list[dict] | None:
+    """變更單範圍與「只能看」的鄰近元件：每支接腳接在哪個網路（儀表板的「網表檢查」拿來列成一小段 SPICE 格式的網表）。"""
+    nets = netlist(Path(design_dir))
+    if not nets:
+        return None
+    by_ref: dict = {}
+    for c in project_components(Path(design_dir)).values():
+        by_ref.setdefault(c.get("ref"), c)
+    pins: dict[str, list[list[str]]] = {}
+    for name, nodes in nets.items():
+        for x in nodes:
+            ref, _, pin = str(x).partition(".")
+            pins.setdefault(ref, []).append([pin, name])
+    out, seen = [], set()
+    for role, refs in (("scope", scope_refs), ("context", context_refs)):
+        for ref in refs or []:
+            if not ref or ref in seen or ref not in pins:
+                continue
+            seen.add(ref)
+            c = by_ref.get(ref) or {}
+            out.append({"ref": ref, "role": role, "value": c.get("inst_value") or c.get("value"), "lib_id": c.get("lib_id"),
+                        "pins": sorted(pins[ref], key=lambda p: (len(p[0]), p[0]))})
+    return out[:limit] or None
+
+
 def refs_in_text(text: str) -> set[str]:
     return set(REF_RE.findall(text or ""))
 
