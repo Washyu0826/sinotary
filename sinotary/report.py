@@ -29,6 +29,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+from . import __version__
+
 SYSTEM_PROMPT = """你是資安鑑識調查員，負責調查一次 AI coding agent 的執行紀錄。
 你會拿到三位證人的證詞和規則引擎的結果：
 - M 開頭：模型 API 代理記下的「模型實際要求 agent 執行哪些工具」（agent 碰不到）。
@@ -224,7 +226,7 @@ def _call_chat(context: dict) -> tuple[dict, str]:
             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                          {"role": "user", "content": json.dumps(context, ensure_ascii=False)}]}
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "User-Agent": f"SiNotary/{__version__}"})
     key = os.environ.get("AW_LLM_API_KEY")
     if key:
         req.add_header("Authorization", f"Bearer {key}")

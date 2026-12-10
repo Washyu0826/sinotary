@@ -114,6 +114,7 @@ Edit／MultiEdit 寫進電路的新數值，依序判斷來源：
 11. **觀察者用輪詢時**，壽命極短的程序或連線可能漏掉（ETW 需要系統管理員）；檔案「讀取」看不到。
 12. **儀表板唯讀**：所有核准都要回到 Claude Code 視窗；儀表板不能核准、拒絕或修改任何東西。
 13. **報告敘述預設不送任何模型。** 預設用規則模板；要用模型寫敘述必須明確設定 `AW_LLM_PROVIDER`（`chat` 指向本機／地端端點，或 `codex`、`openai`）。`codex`、`openai` 與指向公司外主機的 `chat` 算「送出公司」：工作階段只要碰過機密設計（指紋命中而分流、被拒絕或有外送嘗試）就一律改用模板，並在報告寫明原因。但沒有碰到指紋的專案，若使用者自己設定了外部模型，事件摘要（指令、修改前後原文、元件與數值）就會送到該服務。電路審查只送地端。（這一項原本預設是「找得到 `codex` 就用」，2026-12-10 實測時發現後改掉。）
+14. **AUP 上的地端閘道沒有認證。** 2026-12-10 實測：不帶任何 token 直接打 `https://tpe.aupcloud.io/user/<帳號>/proxy/8001/` 下的 `/sinotary/attest` 與 `/v1/messages` 都回 200，模型照樣回答。也就是說 AUP 的埠轉發沒有擋未認證的請求，`SINOTARY_ONPREM_TOKEN` 實際上沒有被檢查；知道網址的人都能使用這台地端模型。而且閘道把其他路徑原樣轉給後端，公開的其實是整個推論伺服器（llama.cpp）的 API：`/props`（含模型路徑）、`/slots`、`/v1/models` 不帶 token 都讀得到。同日實測 `/slots` 只有取樣參數與 token 數，沒有請求原文；SiNotary 送出的機密請求走 HTTPS，閘道本身也不保存請求。但我們沒有逐一檢查推論伺服器的每個端點，不能保證沒有其他端點會洩漏內容。確定的影響是：地端算力可能被別人拿去用，閘道簽的硬體自述也誰都能取得。升級方向：閘道自己檢查共享密鑰（請求沒帶正確標頭就拒絕），只轉送 `/v1/messages`，或改用有認證的轉發。
 
 ---
 
@@ -169,3 +170,17 @@ Edit／MultiEdit 寫進電路的新數值，依序判斷來源：
   - `sinotary bundle --html report.html`：可離線開啟的報告。
   - 每張變更單輸出 `*.zkproof.json`＋`*.verify.html`，交給客戶驗證。
 - **授權**：本專案 Apache-2.0；HackRF 設計檔 CERN-OHL-P；ZK 用到的 snarkjs／circomlib 是 GPL-3.0（見 `zk/README.md`）。
+
+---
+
+## 8. 錯誤情境（實際遇到過的）
+
+| 現象 | 原因 | 處理 |
+|---|---|---|
+| `sinotary doctor`「地端模型端點」✘ `HTTPError 403 Forbidden`，但同一個網址與 token 用 `curl.exe` 是 200 | AMD AUP（`tpe.aupcloud.io`）前面是 **Cloudflare WAF**（回應標頭 `Server: cloudflare`），會擋 Python 預設 User-Agent。2026-12-10 實測同一網址：`curl.exe` 預設 UA → 200；`-A "Python-urllib/3.11"` → 403；`-A "SiNotary/0.5.0"` → 200 | 所有送往 `SINOTARY_ONPREM_URL` 的請求（doctor 檢查、代理轉送、AI 變更審查、`attest`）一律帶 `User-Agent: SiNotary/<版本>`（`routing.USER_AGENT`），並覆蓋 agent 自己帶的 UA。若之後 WAF 規則改變、自訂 UA 也被擋，改用 `curl` 預設那種 UA |
+| 地端認證失效（原本 ✔，突然 401／403） | AUP 平台隱藏了 `/hub/token` 頁面，`SINOTARY_ONPREM_TOKEN` 用的是 GPU 伺服器本身的 `$JUPYTERHUB_API_TOKEN`；**伺服器重開就會換** | 伺服器重開後在 AUP 終端機重新讀 `$JUPYTERHUB_API_TOKEN`，更新本機的 `SINOTARY_ONPREM_TOKEN`。token 只放環境變數，不寫進檔案 |
+| 分流成功，但硬體自述「通過 0/4」，理由「簽章金鑰不是釘選的那一把」；doctor 地端那項卻是 ✔ | `SINOTARY_ONPREM_PUBKEY` 釘選的不是閘道**正在用**的那把（2026-12-10 實測：閘道 `bf02…`，釘選 `8550…`）。doctor 原本只測連線、不比公鑰。已排除：公鑰格式、SSE 串流、Cloudflare／JupyterHub 改內容——同一網址串流與非串流各打一次，簽章都驗得過、`request_sha256` 與送出的 bytes 一致、沒有 gzip | doctor 改成比對閘道公鑰與釘選值，不同就 ✘ 並列出兩把的指紋；驗章失敗的理由也寫出兩把指紋；釘選值自動去掉複製時帶到的空白、引號。已記錄的請求沒有存簽章，無法事後補驗，要重跑 |
+| AMD 第 6 步硬體自述「通過 0/4」 | 釘選的公鑰抄錯一個字：第 72 字把數字 `0` 抄成字母 `O`（2026-12-10 實測）。兩個字都是合法的 base64 字元，格式檢查抓不到，只能從指紋不同看出來 | 公鑰一律從閘道啟動時印出的那行**複製貼上**，不要手抄；設好後比對 doctor／驗章理由列出的兩把指紋。改正後重跑（`live-test\amd-s6`）通過 4/4 |
+| 正常的 Read 被報 CRITICAL `TOOL_INPUT_MISMATCH`（「agent 紀錄的 Read 參數和模型實際要求的不同」） | 模型要求的 `file_path` 是 `D:/…/hackrf-one.kicad_sch`，Claude Code 交給 hook 時改成 `D:\…\hackrf-one.kicad_sch`，只差斜線方向，原本逐字比對 | 路徑欄位（`file_path`、`path`、`notebook_path`）先正規化再比：斜線方向、Git Bash 的 `/d/…`、有磁碟代號的路徑不分大小寫。沒有磁碟代號的路徑（Linux）大小寫照樣算不同；正規化後仍是不同檔案照樣是 CRITICAL。回歸測試在 `tests/test_realworld.py` |
+
+前兩種錯誤會讓地端被判定為不可用：機密請求照設計 **fail-closed**（拒絕轉送），不會退回雲端。

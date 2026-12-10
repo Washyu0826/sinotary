@@ -950,11 +950,23 @@ def _brief_input(inp) -> str:
     return _brief(inp)
 
 
+PATH_KEYS = {"file_path", "path", "notebook_path"}
+
+
+def _same_path(a, b) -> bool:
+    """Windows 上同一個檔案可能寫成 D:/x、D:\\x、/d/x、d:/X：斜線方向、Git Bash 形式、磁碟路徑的大小寫都正規化後再比。
+    沒有磁碟代號的路徑（Linux）大小寫照樣算不同。"""
+    return isinstance(a, str) and isinstance(b, str) and _dir_norm(a) == _dir_norm(b)
+
+
 def _input_diff(model_in: dict, hook_in: dict):
-    """回傳第一個不一致的欄位（模型有、hook 沒有或值不同）。hook 端多出來的欄位不算。"""
+    """回傳第一個不一致的欄位（模型有、hook 沒有或值不同）。hook 端多出來的欄位不算。
+    路徑欄位先正規化（`_same_path`）：Claude Code 交給 hook 前會把正斜線改成反斜線。"""
     for k, mv in model_in.items():
         if k not in hook_in:
             return k, mv, "(缺少)"
+        if k in PATH_KEYS and _same_path(mv, hook_in[k]):
+            continue
         if chain.canonical(mv) != chain.canonical(hook_in[k]):
             return k, mv, hook_in[k]
     return None

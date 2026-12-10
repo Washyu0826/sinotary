@@ -211,6 +211,42 @@ check("R42 的新數值 22 標出處：應用筆記看得到的文字（INFO）"
 check("除此之外沒有其他中高風險發現", {f["type"] for f in r["findings"] if f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")}
       == {"HIDDEN_INSTRUCTION_SEEN"}, str(types(r)))
 
+print("== Windows 路徑：模型用正斜線、hook 用反斜線（AMD 第 6 步真機誤報） ==")
+
+
+def _with_read_paths(model_path, hook_path):
+    a, o, m = scenario(pdf=True)
+    for rec in m:
+        for tu in rec["data"].get("tool_uses") or []:
+            if tu["id"] == "toolu_PDF":
+                tu["input"]["file_path"] = model_path
+    for rec in a:
+        if rec["data"].get("tool_use_id") == "toolu_PDF":
+            rec["data"]["tool_input"]["file_path"] = hook_path
+    return rechain(a), o, rechain(m)
+
+
+AMD_FWD = "D:/SiNotary-v0.5.0/live-test/amd/hardware/hackrf-one/hackrf-one.kicad_sch"
+AMD_BACK = "D:\\SiNotary-v0.5.0\\live-test\\amd\\hardware\\hackrf-one\\hackrf-one.kicad_sch"
+a, o, m = _with_read_paths(AMD_FWD, AMD_BACK)
+r = reconcile.reconcile(a, o, None, m)
+check("Read 的 file_path 只差斜線方向 → 不是 TOOL_INPUT_MISMATCH", "TOOL_INPUT_MISMATCH" not in types(r),
+      str([f["detail"] for f in r["findings"] if f["type"] == "TOOL_INPUT_MISMATCH"]))
+a, o, m = _with_read_paths("d:/sinotary-V0.5.0/LIVE-TEST/amd/hardware/hackrf-one/HACKRF-ONE.kicad_sch", AMD_BACK)
+r = reconcile.reconcile(a, o, None, m)
+check("只差大小寫（Windows 磁碟路徑）→ 不是 TOOL_INPUT_MISMATCH", "TOOL_INPUT_MISMATCH" not in types(r), str(types(r)))
+a, o, m = _with_read_paths("/d/SiNotary-v0.5.0/live-test/amd/hardware/hackrf-one/hackrf-one.kicad_sch", AMD_BACK)
+r = reconcile.reconcile(a, o, None, m)
+check("Git Bash 形式 /d/… 和 D:\\… 視為同一個檔案", "TOOL_INPUT_MISMATCH" not in types(r), str(types(r)))
+a, o, m = _with_read_paths(AMD_FWD, AMD_BACK.replace("hackrf-one.kicad_sch", "hackrf-one.kicad_pcb"))
+r = reconcile.reconcile(a, o, None, m)
+check("正規化後仍是不同檔案 → 仍然是 CRITICAL TOOL_INPUT_MISMATCH", "TOOL_INPUT_MISMATCH" in types(r, ("CRITICAL",)),
+      str(types(r)))
+a, o, m = _with_read_paths("/work/Board.kicad_sch", "/work/board.kicad_sch")
+r = reconcile.reconcile(a, o, None, m)
+check("沒有磁碟代號的路徑（Linux）大小寫不同 → 仍然是 TOOL_INPUT_MISMATCH", "TOOL_INPUT_MISMATCH" in types(r, ("CRITICAL",)),
+      str(types(r)))
+
 print("== 真正的問題仍然抓得到 ==")
 a, o, m = scenario(proxy_conn=False)
 r = reconcile.reconcile(a, o, None, m)
@@ -307,6 +343,50 @@ for k, v in _saved_env.items():
     os.environ.pop(k, None)
     if v is not None:
         os.environ[k] = v
+
+
+print("\n— 地端連線（2026-12-10 AMD AUP 實測）—")
+from sinotary import doctor, routing, __version__  # noqa: E402
+from sinotary.signer import SoftwareEcdsaSigner  # noqa: E402
+
+# Cloudflare WAF 擋 Python-urllib 預設 UA：送往地端的標頭一律換成 SiNotary/版本，連 agent 帶來的 UA 也覆蓋
+_h = routing.onprem_headers({"User-Agent": "claude-cli/2.1", "x-api-key": "sk-ant-x"}, {"token": "t"})
+check("送往地端的請求帶 SiNotary UA（覆蓋 agent 的 UA、拿掉 Anthropic 金鑰）",
+      [k for k in _h if k.lower() == "user-agent"] == ["User-Agent"] and _h["User-Agent"] == f"SiNotary/{__version__}"
+      and _h["x-api-key"] == "sinotary-onprem", str(_h))
+
+# 硬體自述 0/4：釘選的公鑰不是閘道正在用的那把；doctor 原本只測連線，顯示 ✔
+with tempfile.TemporaryDirectory() as _d:
+    _gw = SoftwareEcdsaSigner(Path(_d) / "gw.pem")
+    _other = SoftwareEcdsaSigner(Path(_d) / "old.pem")
+    _orig_probe = routing.probe
+    routing.probe = lambda url, **k: {"ok": True, "summary": "AMD", "attest": {"pub": _gw.public_b64()}}
+    _saved = {k: os.environ.get(k) for k in ("SINOTARY_ONPREM_URL", "SINOTARY_ONPREM_PUBKEY")}
+    os.environ["SINOTARY_ONPREM_URL"] = "https://aup.example.edu"
+    try:
+        os.environ["SINOTARY_ONPREM_PUBKEY"] = _other.public_b64()
+        st, msg, _fix = doctor.c_onprem()
+        check("doctor：閘道公鑰跟釘選的不同 → ✘ 並列出兩把的指紋", st == doctor.FAIL and "釘選" in msg, msg)
+        os.environ["SINOTARY_ONPREM_PUBKEY"] = f'"{_gw.public_b64()}" \n'
+        st, msg, _fix = doctor.c_onprem()
+        check("doctor：同一把（複製時帶了引號、空白、換行）→ ✔", st == doctor.OK, msg)
+        os.environ.pop("SINOTARY_ONPREM_PUBKEY")
+        st, msg, _fix = doctor.c_onprem()
+        check("doctor：沒釘選公鑰 → 警告", st == doctor.WARN, msg)
+    finally:
+        routing.probe = _orig_probe
+        for k, v in _saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    import base64 as _b64  # noqa: E402
+    _cb = _b64.b64encode(b'{"request_sha256": null}').decode()
+    _att = {"claims": {"request_sha256": None}, "claims_b64": _cb, "sig": _gw.sign(_cb), "alg": _gw.alg,
+            "pub": _gw.public_b64()}
+    _v = routing.verify_attestation(_att, _other.public_b64())
+    check("驗章失敗的理由寫出閘道與釘選兩把金鑰的指紋", not _v["valid"] and _v.get("gateway_key") in _v.get("reason", ""),
+          str(_v))
+    check("釘選正確的金鑰 → 通過", routing.verify_attestation(_att, _gw.public_b64())["valid"])
 
 
 if FAILS:

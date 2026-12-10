@@ -54,10 +54,12 @@ pip install --user "git+https://github.com/<帳號>/sinotary"
 在 Code Server 的 **PORTS** 面板加入 8001，轉發網址是：
 `https://tpe.aupcloud.io/user/<AUP 帳號>/proxy/8001/`
 
-到 `https://tpe.aupcloud.io/hub/token` 產生 API token，然後在 **筆電** 上：
+取得 token：平台隱藏了 `/hub/token` 頁面，改在 **AMD 伺服器的終端機** 執行 `echo $JUPYTERHUB_API_TOKEN`（32 字元）。
+這個 token **伺服器重開就會換**，重開後要重新讀、重新設定。然後在 **筆電** 上：
 ```powershell
-curl.exe -H "Authorization: token <token>" https://tpe.aupcloud.io/user/<AUP帳號>/proxy/8001/sinotary/attest
+curl.exe -A "SiNotary/0.5.0" -H "Authorization: token <token>" https://tpe.aupcloud.io/user/<AUP帳號>/proxy/8001/sinotary/attest
 ```
+（AUP 前面的 Cloudflare WAF 會擋 Python 預設 User-Agent；SiNotary 0.5.0 起所有地端請求都帶 `SiNotary/<版本>`，見 `SYSTEM_BOUNDARY.md` 第 8 節。）
 看到 JSON（裡面有 `gpu`）就代表通了。接著設定環境變數並跑自我檢查：
 ```powershell
 $env:SINOTARY_ONPREM_URL    = "https://tpe.aupcloud.io/user/<AUP帳號>/proxy/8001"

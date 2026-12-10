@@ -176,6 +176,19 @@ def c_onprem():
         return SKIP, "未設定 SINOTARY_ONPREM_URL（機密請求會用模擬端點）", "接上 AMD 後設定此環境變數再跑一次"
     info = routing.probe(url, timeout=10)
     if info.get("ok"):
+        from .signer import fingerprint
+        pinned = routing.onprem_config().get("pubkey")
+        live = (info.get("attest") or {}).get("pub")
+        if live and not pinned:
+            return WARN, f"地端模型端點可用：{info.get('summary')}；但沒有釘選閘道公鑰，硬體自述無法驗章", \
+                "把 AUP 上閘道啟動時印出的公鑰設成 SINOTARY_ONPREM_PUBKEY"
+        if live and pinned != live:
+            return FAIL, (f"地端端點可用，但閘道公鑰（{fingerprint(live)}，{live[:6]}…）"
+                          f"不是 SINOTARY_ONPREM_PUBKEY 釘選的那一把（{fingerprint(pinned)}，{pinned[:6]}…）；"
+                          "硬體自述會全部驗章失敗"), \
+                "在 AUP 終端機看閘道啟動時印的公鑰（或閘道重開過就換了），確認後更新 SINOTARY_ONPREM_PUBKEY，再重開 sinotary up"
+        if live:
+            return OK, f"地端模型端點可用：{info.get('summary')}；閘道公鑰與釘選一致（{fingerprint(live)}）", ""
         return OK, f"地端模型端點可用：{info.get('summary')}", ""
     return FAIL, f"地端模型端點連不上：{info.get('error')}", "確認 AUP 伺服器有開、token 有設定在 SINOTARY_ONPREM_TOKEN"
 

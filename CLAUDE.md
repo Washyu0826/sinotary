@@ -75,6 +75,7 @@ sinotary doctor
   - 多餘的 `cd 專案 &&` 被當成竄改
   - 被拒絕的指令被拿去比 hook 程序
   - 跨指令比對回報
+  - Read 的 `file_path` 只差斜線方向（`D:/…` vs `D:\…`）被當成 TOOL_INPUT_MISMATCH：路徑欄位先正規化再比
 - 新功能：
   - 數值出處：只出現在隱藏文字的數值在代理層擋下
   - 模型讀到藏有隱藏文字的檔案：MEDIUM

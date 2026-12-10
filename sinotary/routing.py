@@ -23,6 +23,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from . import __version__
+
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 UUID_BARE_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")  # 去掉連字號的 UUID
 LIST_ONLY_TOOLS = {"Glob", "LS"}  # 只回傳檔名、不回傳內容的工具
@@ -36,6 +38,9 @@ KEEP_FIELDS = {"model", "messages", "system", "tools", "tool_choice", "max_token
                "top_p", "top_k", "stop_sequences", "metadata"}
 DROP_HEADERS = {"x-api-key", "authorization", "anthropic-beta", "anthropic-dangerous-direct-browser-access"}
 ANTHROPIC_NETS = ["160.79.104.0/23"]  # Anthropic 公開的 API 網段；另外執行時也會解析 api.anthropic.com
+# 送往地端的請求一律帶這個 User-Agent：AUP（tpe.aupcloud.io）前面的 Cloudflare WAF 會擋 Python 預設的
+# "Python-urllib/3.x"（回 403），自訂 UA 實測 200
+USER_AGENT = f"SiNotary/{__version__}"
 
 
 def _h(s: str) -> str:
@@ -284,6 +289,9 @@ def onprem_config(pol: dict | None = None) -> dict:
         cfg["model"] = os.environ["SINOTARY_ONPREM_MODEL"]
     if os.environ.get("SINOTARY_ONPREM_PUBKEY"):
         cfg["pubkey"] = os.environ["SINOTARY_ONPREM_PUBKEY"]
+    if cfg.get("pubkey"):
+        # 從終端機複製時常帶到空白、換行或引號；公鑰是 base64，去掉這些不會改變金鑰
+        cfg["pubkey"] = cfg["pubkey"].strip().strip("\"'").strip()
     cfg.setdefault("label", "公司地端模型")
     return cfg
 
@@ -295,7 +303,8 @@ def onprem_url(pol: dict | None = None) -> str | None:
 
 def onprem_headers(orig: dict, cfg: dict) -> dict:
     """去掉 Anthropic 金鑰（絕不能送到別的地方），換成地端的認證。"""
-    h = {k: v for k, v in orig.items() if k.lower() not in DROP_HEADERS}
+    h = {k: v for k, v in orig.items() if k.lower() not in DROP_HEADERS and k.lower() != "user-agent"}
+    h["User-Agent"] = USER_AGENT
     tok = cfg.get("token")
     if tok:
         # JupyterHub（AUP Learning Cloud）的埠轉發用 "token" 認證；一般伺服器用 Bearer
@@ -319,7 +328,7 @@ def probe(url: str, token: str | None = None, timeout: float = 10) -> dict:
     """GET /sinotary/attest（我們的地端閘道）或 /v1/models，確認端點活著。"""
     token = token or os.environ.get("SINOTARY_ONPREM_TOKEN")
     for path in ("/sinotary/attest", "/v1/models", "/api/v1/models"):
-        req = urllib.request.Request(url.rstrip("/") + path)
+        req = urllib.request.Request(url.rstrip("/") + path, headers={"User-Agent": USER_AGENT})
         if token:
             req.add_header("Authorization", token if " " in token else f"token {token}")
         try:
@@ -358,7 +367,8 @@ def verify_attestation(att: dict, pinned_pub: str | None, body_sha: str | None =
     ok = bool(att.get("sig") and att.get("alg") and pub and verify(att["alg"], pub, att["claims_b64"], att["sig"]))
     res = {"valid": ok, "pinned": bool(pinned_pub), "key": fingerprint(pub) if pub else None}
     if pinned_pub and att.get("pub") and att["pub"] != pinned_pub:
-        res.update(valid=False, reason="簽章金鑰不是釘選的那一把")
+        res.update(valid=False, reason=f"簽章金鑰不是釘選的那一把（閘道 {fingerprint(att['pub'])}，"
+                                       f"釘選 {fingerprint(pinned_pub)}）", gateway_key=fingerprint(att["pub"]))
     if ok and body_sha and att["claims"].get("request_sha256") not in (None, body_sha):
         res.update(valid=False, reason="自述綁定的請求雜湊對不上")
     return res
