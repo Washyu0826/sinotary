@@ -32,6 +32,23 @@ Claude Code ──► SiNotary 代理 ──（一般內容）──► 雲端�
                                                  └ 每個回應附上簽章的硬體自述（GPU、ROCm、模型）
 ```
 
+## 評審 3 分鐘試用
+
+**30 秒版：直接開網頁**：<https://washyu0826.github.io/sinotary/>
+入口頁連到證據報告（儀表板，打開時瀏覽器會重新驗章）和客戶端零知識驗證頁。
+這兩頁由 `sinotary demo` 在 GitHub Actions 上產生，**agent、雲端模型、地端 GPU 都是模擬的**；
+真機實測（Claude Code＋KiCad、AMD R9700 地端模型）的數字列在入口頁下方。
+
+**3 分鐘版：在自己的 Windows 上跑**
+1. 到 [Releases](https://github.com/Washyu0826/sinotary/releases) 下載 `sinotary.exe`，不需要先裝 Python。
+2. 這個執行檔沒有程式碼簽章，Windows SmartScreen 可能會擋下：按「其他資訊」→「仍要執行」。
+   可以先核對 SHA-256，PowerShell 執行 `Get-FileHash sinotary.exe`，和 Release 附的 `sinotary.exe.sha256` 比對。
+3. 在命令提示字元執行 `sinotary.exe demo`。不需要 API 金鑰，約 1 分鐘跑完（HackRF 放大器 U13 情境：
+   變更單、藏在應用筆記裡的指令被攔下、機密改送模擬的地端模型），跑完會自動用瀏覽器打開證據報告。
+   - 輸出放在 `%USERPROFILE%\sinotary-demo`。
+   - 示範會用到本機 8765、8788、8790–8792 埠；如果有埠被占用，它會直接停下，不會干擾其他程式。
+   - 執行檔裡的示範不會產生零知識證明（需要 Node.js 和證明金鑰），零知識驗證請看上面的網頁版。
+
 ---
 
 ## 安裝（Windows 10／11）
