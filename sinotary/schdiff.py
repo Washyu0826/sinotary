@@ -309,10 +309,17 @@ def diff_nets(a: dict[str, list[str]], b: dict[str, list[str]]) -> list[dict]:
     na, nb = node_to_net(a), node_to_net(b)
     changes = []
     for name, nodes in a.items():
-        if name == "GND" or len(nodes) > 60:  # 地線、大型電源網路另外處理，避免洗版
-            lost = [x for x in nodes if x not in nb]
-            if lost:
-                changes.append({"net": name, "lost": lost, "gained": [], "size": len(nodes)})
+        if name == "GND" or len(nodes) > 60:  # 地線、大型電源網路：只列有變動的接點，避免洗版
+            cnt: dict[str, int] = {}
+            for x in nodes:
+                if nb.get(x):
+                    cnt[nb[x]] = cnt.get(nb[x], 0) + 1
+            # 這條網路在新版本的對應：同名優先（地線、電源網路的名稱是固定的），否則取多數接點所在的網路
+            main = name if name in cnt else (max(cnt, key=cnt.get) if cnt else None)
+            lost = [x for x in nodes if x not in nb or nb.get(x) != main]  # 消失的腳＋移到別條網路的腳
+            gained = [x for x in b.get(main, []) if na.get(x) != name] if main else []  # 從別處接進來的腳
+            if lost or gained:
+                changes.append({"net": name, "lost": lost, "gained": gained, "size": len(nodes)})
             continue
         # 新版本中，原本這些接點落在哪些網路
         new_names = {nb.get(x) for x in nodes if nb.get(x)}

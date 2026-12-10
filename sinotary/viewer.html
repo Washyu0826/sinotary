@@ -519,7 +519,7 @@ const ST_ZH = {verified:"內容已核對", declared:"有申報", indirect:"間�
   outside_agent:"不是 agent 啟動", not_executed:"沒有執行", housekeeping:"KiCad 例行檔案"};
 const ST_TONE = {verified:"ok", blocked:"bad", unattributed:"bad", undeclared:"bad", flagged:"bad"};
 const NOISE_ST = new Set(["runtime", "runtime_internal", "hook", "mcp_server", "system_helper", "launcher", "housekeeping", "tool_helper"]);
-const ACT_ZH = {value:"改數值", move:"移動位置", add_remove:"新增／刪除元件", rewire:"改線路"};
+const ACT_ZH = {value:"改數值", move:"移動位置", add_remove:"新增／刪除元件", rewire:"改線路", footprint:"換封裝", dnp:"改不裝件（DNP）"};
 const KIND_ZH = {...ACT_ZH, network:"外連", unknown_write:"無法逐項核對的寫入", confirm:"確認變更單"};
 const LANES = [
   {side:"agent", L:"A", name:"證人一 · agent hooks", desc:"agent 說它做了什麼"},
@@ -1144,7 +1144,7 @@ function lisHTML(D){
   };
   // 元件行：名稱 節點… 值。R／C／L 兩端元件直接用編號；其他元件用子電路寫法（X 開頭，節點依接腳編號排列）。沒有節點資料就不列節點欄
   const head = (ref, nodes) => [(/^[RCL][0-9]+$/.test(ref) && (nodes.length === 2 || !nodes.length) ? ref : "X" + ref), nodes.join("  ")];   // [名稱, 節點]
-  const ACT = {value:"value only", move:"move", add_remove:"add/remove", rewire:"rewire"};
+  const ACT = {value:"value only", move:"move", add_remove:"add/remove", rewire:"rewire", footprint:"footprint", dnp:"DNP"};
   const L = (t, cls) => `<span class="l${cls ? " " + cls : ""}">${esc(t) || " "}</span>`;
   const val = v => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
   const lists = (items.length ? items : [null]).map((it, idx) => {

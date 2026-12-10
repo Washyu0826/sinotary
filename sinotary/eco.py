@@ -647,16 +647,24 @@ def settle(eco: dict, diff: dict) -> dict:
         v = f.get("value") or f.get("inst_value")
         if "ref" in f:
             judge(c.get("ref"), "add_remove", "改編號")
-        if v or "footprint" in f or "dnp" in f:
-            judge(c.get("ref"), "value", f"數值 {v[0]} → {v[1]}" if v else "封裝／DNP 變更")
-        elif "props" in f:
+        if v:
+            judge(c.get("ref"), "value", f"數值 {v[0]} → {v[1]}")
+        if "footprint" in f:  # 換封裝會改變裝配條件：只准改值的單不包含它
+            fp = f["footprint"]
+            judge(c.get("ref"), "footprint",
+                  f"封裝 {fp[0]} → {fp[1]}" if isinstance(fp, (list, tuple)) and len(fp) == 2 else "封裝變更")
+        if "dnp" in f:  # DNP（不裝件）同理
+            judge(c.get("ref"), "dnp", "DNP（不裝件）狀態變更")
+        if not (v or "footprint" in f or "dnp" in f) and "props" in f:
             judge(c.get("ref"), "value", "屬性變更（" + "、".join(list(f["props"][1])[:4]) + "）")
-    rewired = [n for n in (diff.get("nets") or []) if n.get("lost") or n.get("gained")]
+    rewired = [n for n in (diff.get("nets") or []) if n.get("lost") or n.get("gained") or n.get("split_into")]
     comp_refs = {c.get("ref") for c in comps["removed"] + comps["added"]}
     for n in rewired:  # 不是因為元件增刪造成的接點變化 = 有人改了線
         moved = {x.split(".")[0] for x in (n.get("lost") or []) + (n.get("gained") or [])}
         if not (moved & comp_refs) and "rewire" not in allowed:
-            outside.append({"ref": None, "kind": "rewire", "what": f"網路 {n['net']} 的接點改變"})
+            split = n.get("split_into") and not (n.get("lost") or n.get("gained"))
+            outside.append({"ref": None, "kind": "rewire",
+                            "what": f"網路 {n['net']} 被拆成 {'、'.join(n['split_into'])}" if split else f"網路 {n['net']} 的接點改變"})
             break
     untouched = sorted(in_scope - {d["ref"] for d in done})
     return {"eco_id": eco.get("id"), "within": done, "outside": outside, "net_changes": len(rewired),
