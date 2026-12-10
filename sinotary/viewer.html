@@ -1129,7 +1129,7 @@ function zkHTML(D){
           <div class="zkres" id="zkres-${i}">${zk.verified ? `<span class="muted small">產生時已自我驗證；按上面的按鈕可以在這裡獨立重驗</span>` : ""}</div>`
         : `<p class="${(zk.outside_refs || []).length ? "bad-t" : "wait-t"}" style="margin:0 0 6px">${(zk.outside_refs || []).length ? "✗ 沒有證明" : "未產生證明"}</p><p class="small" style="margin:0">${esc(pkg.error || "")}</p>
           ${(zk.outside_refs || []).length ? `<p class="small muted">（內部檢視）範圍外被變動的元件：<span class="mono">${esc(zk.outside_refs.join(", "))}</span>。對外的證明包不會揭露這一項。</p>` : ""}`}
-        <details class="more" data-key="zk-limits-${i}"><summary>驗證者看得到什麼、這個證明不保證什麼</summary><ul><li>看得到：變更單編號、允許變動的元件編號、兩個根。看不到：任何元件的數值、封裝、位置，也不知道實際有幾顆元件（一律補到 512 格）。</li>${(pkg.limits || []).map(l => `<li>${esc(l)}</li>`).join("")}</ul></details></div></div>`;
+        <details class="more" data-key="zk-limits-${i}"><summary>驗證者看得到什麼、這個證明不保證什麼</summary><ul><li>看得到：變更單編號、允許變動的元件編號、兩個根。看不到：任何元件的數值、封裝、位置、接線，也不知道實際有幾顆元件（一律補到 512 格）。</li>${(pkg.limits || []).map(l => `<li>${esc(l)}</li>`).join("")}</ul></details></div></div>`;
   }).join(`<div style="border-top:1px solid var(--line)"></div>`);
   return `<section class="card" id="sec-zk" aria-label="零知識證明"><div class="ph"><h2>零知識證明 · 不給電路，也能證明 AI 守規矩</h2><span class="sub">Groth16 · 願景功能，示範用 trusted setup</span></div>${body}</section>`;
 }

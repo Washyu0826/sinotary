@@ -46,13 +46,15 @@ const VKEY = /*__ZK_VKEY__*/null;
 const PKG = /*__ZK_PKG__*/null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const WIRED = !!PKG && String(PKG.scheme || "").endsWith("+pin-nets");  // 葉子含每支腳所在的網路
 if (PKG){
   $("#stmt").textContent = PKG.statement;
   $("#eco").textContent = `${PKG.eco.id}（合約雜湊 ${String(PKG.eco.sha256 || "").slice(0, 16)}…）`;
   $("#allowed").innerHTML = (PKG.allowed || []).map(a => `<span class="pill">${esc(a.ref)}</span>`).join("") || "（沒有任何元件可以變動）";
   $("#rb").textContent = PKG.public.rootBefore;
   $("#ra").textContent = PKG.public.rootAfter;
-  $("#sys").textContent = PKG.system + (PKG.setup === "demo-single-party" ? "；示範用 trusted setup（單一參與者）" : "");
+  $("#sys").textContent = PKG.system + (WIRED ? "；每格含元件屬性與每支腳所在的網路" : "；每格只含元件屬性")
+    + (PKG.setup === "demo-single-party" ? "；示範用 trusted setup（單一參與者）" : "");
   $("#limits").innerHTML = (PKG.limits || []).map(l => `<li>${esc(l)}</li>`).join("");
   const c = PKG.commitments || {};
   const r = [c.before && c.before.ref, c.after && c.after.ref].filter(Boolean);
@@ -71,7 +73,7 @@ $("#go").onclick = async () => {
     const ok = await snarkjs.groth16.verify(VKEY, PKG.publicSignals, PKG.proof);
     const ms = Math.round(performance.now() - t0);
     const all = ok && maskOk && rootsOk;
-    res.innerHTML = all ? `<span class="ok">✓ 證明有效：除了上面列出的元件，其餘完全沒有變動</span>` : `<span class="bad">✗ 證明無效</span>`;
+    res.innerHTML = all ? `<span class="ok">✓ 證明有效：除了上面列出的元件，其餘元件的${WIRED ? "屬性與接線" : "屬性"}都沒有變動</span>` : `<span class="bad">✗ 證明無效</span>`;
     det.textContent = `Groth16 ${ok ? "通過" : "不通過"}（${ms} ms）· 允許清單與證明裡的遮罩${maskOk ? "一致" : "不一致"} · 承諾值與證明${rootsOk ? "一致" : "不一致"}`;
   } catch (e){ res.innerHTML = `<span class="bad">驗證失敗：${esc(e.message || e)}</span>`; }
 };

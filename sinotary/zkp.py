@@ -9,14 +9,19 @@
   私密：每一格的內容承諾。驗證者看不到元件數值、位置、封裝，連實際有幾顆元件都不知道（一律補到 512 格）。
 
 每一格 = 一顆元件的加鹽雜湊：SHA-256(專案鹽 ‖ 格號 ‖ 元件紀錄) mod p。鹽只存在觀察者資料夾，不外流。
+元件紀錄 = 編號、數值、封裝、DNP、元件庫、位置，加上「每支腳接在哪個網路」（KiCad netlist 的網路名稱）。
+接線放進葉子，所以電路本身（eco_scope.circom）與金鑰都不用改：任何改線都會讓至少一支腳換到不同名字的網路，
+那支腳所屬元件的格子就會變；它不在允許遮罩裡，證明就產生不出來。
 格號在「開工前快照」時就定下來（依 UUID 排序），之後新增的元件接在後面，所以開工前的根不會因為事後的變更而改變。
 
 誰保證 rootBefore 是真的設計？——SiNotary 觀察者在快照當下把根寫進簽章雜湊鏈（design_commit 事件）。
 ZK 證明的是「兩個已承諾的狀態之間只差在允許的格子」；根與真實設計的綁定來自簽章鏈，不是來自 ZK。
 
 邊界（務必照實寫進文件與簡報）：
-  - 只涵蓋元件層：存在與否、編號、數值、封裝、DNP、位置。線路連接由 netlist 比對把關，不在這個證明裡。
-  - 「只能改值」這類動作限制由變更單的確定性規則執行；ZK 只證明範圍（哪些元件可以動）。
+  - 涵蓋電路圖的元件層＋每支腳所在的網路；不含 PCB 佈線。沒有 kicad-cli 時退回只含元件層（scheme 不帶 +pin-nets，證明包會寫明）。
+  - 網路用名稱辨識：允許的元件接上或離開某個網路，不算其他元件的變動；改到自動命名網路的「命名腳」時，
+    同網路的其他元件也會被算成有變（寧可多報，不會漏報）。
+  - 「只能改值」這類動作限制由變更單的確定性規則執行；ZK 只證明範圍（哪些元件可以動），不分改值或改線。
   - Groth16 需要 trusted setup。內附的金鑰是單一參與者在本機產生的示範用金鑰：
     產生者理論上可以偽造證明。正式使用要用公開的 Powers of Tau，並讓驗證方（客戶）參與 phase 2。
   - 產生證明需要 Node.js（snarkjs）；驗證可在儀表板瀏覽器內完成。
@@ -39,6 +44,8 @@ N_ROUNDS_F = 8
 N_ROUNDS_P = {3: 57, 17: 68}  # circomlib：t=3、t=17
 DATA = Path(__file__).parent / "zkdata"
 RECORD_FIELDS = ("uuid", "ref", "value", "inst_value", "footprint", "dnp", "lib_id", "at")
+SCHEME = "poseidon-merkle-512/salted-sha256-leaves"
+SCHEME_PINS = SCHEME + "+pin-nets"  # 葉子含每支腳所在的網路
 
 _consts: dict | None = None
 
@@ -94,7 +101,28 @@ def _record(c: dict | None) -> bytes:
     rec = {k: c.get(k) for k in RECORD_FIELDS}
     if rec.get("at") is not None:
         rec["at"] = [round(float(v), 4) for v in rec["at"]]
+    if "pins" in c:  # 接線：[[腳位, 網路名稱], ...]（沒有 netlist 時不放這個欄位，與舊的承諾相容）
+        rec["pins"] = sorted([str(p), str(n)] for p, n in (c.get("pins") or {}).items())
     return json.dumps(rec, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def pin_nets(nets: dict[str, list[str]]) -> dict[str, dict[str, str]]:
+    """netlist {網路: ["R42.1", ...]} → {"R42": {"1": 網路, "2": 網路}}。"""
+    out: dict[str, dict[str, str]] = {}
+    for net, nodes in nets.items():
+        for node in nodes:
+            ref, _, pin = str(node).partition(".")
+            out.setdefault(ref, {})[pin] = net
+    return out
+
+
+def with_pins(components: dict[str, dict], nets: dict[str, list[str]] | None) -> dict[str, dict]:
+    """把每支腳所在的網路併進元件紀錄（多單元元件的每個單元都帶整顆的腳位）。nets 是 None 就原樣回傳。"""
+    if nets is None:
+        return components
+    by_ref = pin_nets(nets)
+    return {u: ({**c, "pins": dict(by_ref.get(c.get("ref"), {}))} if c is not None else None)
+            for u, c in components.items()}
 
 
 def leaf(salt: bytes, slot: int, comp: dict | None) -> int:
@@ -153,7 +181,9 @@ def build_input(salt: bytes, before: dict, after: dict, slots_before: dict[str, 
                       or (u not in before and (after.get(u) or {}).get("ref") in allowed_refs)})
     changed = [i for i in range(N_SLOTS) if lb[i] != la[i]]
     ref_of = {i: ((before.get(u) or after.get(u) or {}).get("ref")) for u, i in slots.items()}
+    wired = any("pins" in (c or {}) for c in before.values())
     return {
+        "scheme": SCHEME_PINS if wired else SCHEME,
         "circuit_input": {"rootBefore": str(merkle_root(lb)), "rootAfter": str(merkle_root(la)),
                           "allowed": [str(w) for w in mask_words(allowed)],
                           "before": [str(x) for x in lb], "after": [str(x) for x in la]},
@@ -226,9 +256,17 @@ def verify(proof: dict, signals: list[str]) -> bool:
 def package(eco: dict, built: dict, proof: dict | None, commit_refs: dict, error: str | None = None) -> dict:
     """給驗證方（客戶）的證明包：不含任何元件內容。"""
     ci = built["circuit_input"]
+    wired = built.get("scheme") == SCHEME_PINS
+    scope = (["涵蓋電路圖的元件層（存在、編號、數值、封裝、DNP、位置）與每支腳所在的網路（KiCad netlist 的網路名稱）；"
+              "不含 PCB 佈線",
+              "不分動作類型：允許的元件不論改值或改線，都算允許範圍內的變動；"
+              "允許的元件接上或離開某個網路，不算其他元件的變動"]
+             if wired else ["只涵蓋元件層（存在、編號、數值、封裝、DNP、位置），不含線路連接"])
     return {
         "schema": "sinotary/zk-eco-scope@1",
-        "statement": "兩份已承諾的設計只在變更單允許的元件上不同；其餘元件完全沒有變動。",
+        "statement": ("兩份已承諾的設計只在變更單允許的元件上不同；其餘元件的屬性與每支腳接在哪個網路，都沒有變動。"
+                      if wired else "兩份已承諾的設計只在變更單允許的元件上不同；其餘元件完全沒有變動。"),
+        "scheme": built.get("scheme", SCHEME),
         "system": "Groth16 / BN254 / Poseidon Merkle（512 格）",
         "eco": {"id": eco.get("id"), "request_sha256": eco.get("request_sha256"),
                 "actions": eco.get("actions"), "sha256": eco.get("sha256")},
@@ -239,7 +277,6 @@ def package(eco: dict, built: dict, proof: dict | None, commit_refs: dict, error
         "error": error,
         "commitments": commit_refs,
         "setup": "demo-single-party",
-        "limits": ["只涵蓋元件層（存在、編號、數值、封裝、DNP、位置），不含線路連接",
-                   "根與真實設計的綁定來自 SiNotary 簽章鏈裡的 design_commit 事件",
-                   "示範用 trusted setup 為單一參與者；正式使用需多方參與"],
+        "limits": scope + ["根與真實設計的綁定來自 SiNotary 簽章鏈裡的 design_commit 事件",
+                           "示範用 trusted setup 為單一參與者；正式使用需多方參與"],
     }

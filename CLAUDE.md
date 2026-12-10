@@ -19,7 +19,7 @@ AI Builder Program 黑客松（AI 組）作品。一句話：**讓 AI agent 安�
 - 授權 Apache-2.0；HackRF 檔案是 CERN-OHL-P（見 `demo/hackrf-amp/NOTICE.md`）；ZK 用到的 snarkjs／circomlib 是 GPL-3.0（見 `zk/README.md`）
 - **AI 變更單（AI-ECO）**：使用者下指令時用確定性規則開單（決策表查動詞→動作；netlist 走訪→範圍），沒有 LLM；
   只認使用者自己打的話；刪增／改線／外連不在單上→拒絕，範圍外改值／移動→送工程師核准；每個指令一張；沒編號→唯讀單
-- **零知識證明**：Groth16（circom＋snarkjs），敘述＝「變更只在變更單允許的元件上」；每元件一格、補滿 512 格；
+- **零知識證明**：Groth16（circom＋snarkjs），敘述＝「變更只在變更單允許的元件上」；每元件一格（屬性＋每支腳的網路）、補滿 512 格；
   根由觀察者簽進鏈（`design_commit`）；trusted setup 是本機單一參與者（示範用，邊界文件要寫）；驗證給客戶看（ODM→品牌）
 - **Token 預算**：每人（OS 帳號）每天；token 為單位並換算台幣；80% 警告、100% 改走地端、地端掛了就停
 
@@ -83,9 +83,11 @@ sinotary doctor
   - 略過權限下的確認標「自動，不是人」：HIGH
   - 被拒絕的申請：記成已拒絕
   - 報告敘述預設不送任何模型（原本找得到 `codex` 就用，會把指令、Edit 原文、元件送到雲端）；碰過機密的工作階段一律不送公司外
-- 測試：`test_eco` 87、`test_realworld` 30、`test_circuit` 36、`test_attacks` 10 種攻擊、`test_live` 9，以及 policy／proxy／redact／anchor／etw_parse，全部通過。
+- 測試：`test_eco` 94、`test_realworld` 30、`test_circuit` 36、`test_attacks` 10 種攻擊、`test_live` 13，以及 policy／proxy／redact／anchor／etw_parse，全部通過。
 - Benchmark（Linux 沙箱、模擬 agent）：10 種情境各 6 次，60/60 判定正確、0 雜訊（`tests/bench_results.json`）；指紋 32 行偵測約 99.9%、誤判 0/2860。
-- ZK：Groth16 證明在這台 Windows 約 2.8 秒，瀏覽器驗證約 0.2 秒（先前在沙箱量的）。
+- ZK：葉子含每支腳所在的網路（scheme `poseidon-merkle-512/salted-sha256-leaves+pin-nets`，電路與金鑰不變）。
+  這台 Windows 實測：產生 2.8 秒、證明 742 bytes、瀏覽器驗證 154 ms；只剪 C52 第 1 腳的線時產生不出證明（舊葉子會照樣成立）。
+  示範檔在 `D:\SiNotary-v0.5.0\pitch\zk_demo\`。
 - 系統邊界文件：`docs/SYSTEM_BOUNDARY.md`，PDF 在 `D:\SiNotary-v0.5.0\pitch\SYSTEM_BOUNDARY.pdf`。
 - 仍是模擬：地端模型（模擬閘道，硬體自述標 SIMULATED）、攻擊矩陣與「被騙的模型」agent。
 
@@ -102,6 +104,7 @@ sinotary doctor
 - AMD 平台帳密、JupyterHub token 絕不寫進檔案或 commit；用環境變數 `SINOTARY_ONPREM_*`。
 - 真 Claude Code 要確認的新東西：UserPromptSubmit 的 `systemMessage` 有沒有顯示變更單；PreToolUse 回 `permissionDecision: "ask"` 時
   有沒有跳確認視窗、`deny` 的理由有沒有回給模型；Windows 上 hook 跑 `kicad-cli` 的時間（hook timeout 設 30 秒）。
-- 誠實邊界（新增）：ZK 只涵蓋元件層、不含線路；動作類型不在證明裡；trusted setup 是示範用；token 金額是估算。
+- 誠實邊界（新增）：ZK 涵蓋元件層＋每支腳所在的網路（netlist 網路名稱），不含 PCB 佈線；沒有 kicad-cli 時退回只含元件屬性；
+  動作類型不在證明裡；trusted setup 是示範用；token 金額是估算。
 - 誠實邊界：地端硬體自述是「伺服器簽章的聲明」不是硬體證明；指紋只認 KiCad；PDF 只看文字層。不要在簡報或 README 誇大。
 - 回答使用者時用繁體中文。

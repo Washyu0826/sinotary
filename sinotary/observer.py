@@ -273,7 +273,7 @@ class Observer:
             if c:
                 self.emit("design_commit", {"key": key, "root": c["root"], "n_slots": c["n_slots"],
                                             "reason": reason, "eco_id": eco_id,
-                                            "scheme": "poseidon-merkle-512/salted-sha256-leaves"})
+                                            "scheme": c.get("scheme") or "poseidon-merkle-512/salted-sha256-leaves"})
         except Exception as e:
             self.log_error("commit_design", e)
 

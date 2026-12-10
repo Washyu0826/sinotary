@@ -20,6 +20,16 @@ def _commit_ref(observer: list[dict], key: str | None, root: str) -> dict:
     return {"ref": None, "key": key, "signed": False}
 
 
+def _commit_scheme(observer: list[dict], key: str | None) -> str | None:
+    """觀察者為這份快照簽進鏈的承諾用了哪一套 scheme（有沒有接線）；找不到就回 None。"""
+    found = None
+    for r in observer or []:
+        d = r.get("data") or {}
+        if key and r.get("kind") == "design_commit" and d.get("key") == key:
+            found = d.get("scheme")
+    return found
+
+
 def collect(agent: list[dict]) -> list[dict]:
     """從 agent 紀錄還原每張變更單（含之後的確認與追加）。"""
     ecos: dict[str, dict] = {}
@@ -97,7 +107,15 @@ def close_all(state_dir: str | Path, project_dir: str | Path, agent: list[dict],
             out.append(item)
             continue
         try:
-            cb, ca = schdiff.project_components(before), schdiff.project_components(after)
+            # 葉子要和觀察者簽進鏈裡的承諾用同一套 scheme（較早的承諾沒有接線）
+            committed = _commit_scheme(observer, e.get("snapshot"))
+            wiring = None if committed is None else committed.endswith("+pin-nets")
+            cb, sch_b = zkcommit.zk_components(before, snapshot=True, wiring=wiring)
+            ca, sch_a = zkcommit.zk_components(after, snapshot=bool(nxt and nxt.get("snapshot")),
+                                               wiring=sch_b == zkp.SCHEME_PINS)
+            if sch_a != sch_b:  # 修改後拿不到 netlist：兩邊都退回只含元件層，證明包會寫明
+                cb, _ = zkcommit.zk_components(before, wiring=False)
+                ca, _ = zkcommit.zk_components(after, wiring=False)
             slots = zkcommit.load_slots(state_dir) or zkp.assign_slots(cb)
             built = zkp.build_input(salt, cb, ca, slots, item["settle"]["allowed_refs"])
             ci = built["circuit_input"]

@@ -274,18 +274,21 @@ check("Poseidon(1..16) 與 circomlib 一致",
       zkp.poseidon(list(range(1, 17))) == 9989051620750914585850546081941653841776809718687451684622678807385399211877)
 c0 = zkcommit.commit_snapshot(ST, e["snapshot"])
 salt = zkp.project_salt(ST)
-cb = schdiff.project_components(before)
+cb, sch_b = zkcommit.zk_components(before, snapshot=True)
 slots = zkcommit.load_slots(ST)
 check("快照承諾：512 格、根可重算", c0 and c0["root"] == zkp.commit(salt, cb, slots)["root"])
+if HAVE_NET:
+    check("有 netlist 時承諾含接線（scheme +pin-nets）",
+          c0.get("scheme") == zkp.SCHEME_PINS and sch_b == zkp.SCHEME_PINS, str(c0))
 FE.write_text(fe.replace(R42_OLD, R42_NEW), encoding="utf-8")
-ca = schdiff.project_components(PROJ)
+ca, _ = zkcommit.zk_components(PROJ)
 b_ok = zkp.build_input(salt, cb, ca, slots, ["R42"])
 check("只改 R42：沒有範圍外的變動、根不同", not b_ok["outside"] and b_ok["changed_count"] >= 1
       and b_ok["circuit_input"]["rootBefore"] == c0["root"]
       and b_ok["circuit_input"]["rootAfter"] != c0["root"])
 check("遮罩只開 R42 那幾格", len(b_ok["allowed_slots"]) == len([c for c in cb.values() if c["ref"] == "R42"]))
 FE.write_text(fe.replace(R42_OLD, R42_NEW).replace(c52_block, ""), encoding="utf-8")
-ca2 = schdiff.project_components(PROJ)
+ca2, _ = zkcommit.zk_components(PROJ)
 b_bad = zkp.build_input(salt, cb, ca2, slots, ["R42"])
 check("多刪 C52：範圍外有變動（敘述不成立，無法產生證明）", b_bad["outside_refs"] == ["C52"], str(b_bad["outside_refs"]))
 check("換一個鹽，根就不同（驗證者無法用猜的還原內容）",
@@ -294,6 +297,45 @@ pk = zkp.package(e, b_ok, None, {"before": {}, "after": {}})
 blob = json.dumps(pk, ensure_ascii=False)
 check("給客戶的證明包不含數值、UUID、位置", "100pF" not in blob and "MGA-81563" not in blob
       and not any(u in blob for u in list(cb)[:50]))
+if HAVE_NET:
+    check("證明包不含網路名稱，但寫明涵蓋接線", "Net-(" not in blob and "/frontend/" not in blob
+          and pk["scheme"] == zkp.SCHEME_PINS and "網路" in pk["statement"])
+
+print("== ZK 涵蓋接線：只刪一條線（C52 與供電節點斷開，所有元件屬性都沒變）==")
+
+
+def _drop_sexpr(text, start):
+    depth = 0
+    for i in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[:start] + text[i + 1:]
+    return text
+
+
+W_C52 = "(wire (pts (xy 242.57 226.06) (xy 242.57 223.52))"  # C52 第 1 腳往上接到供電節點的那一小段
+fe_r42 = fe.replace(R42_OLD, R42_NEW)
+iw = fe_r42.find(W_C52)
+b_wire = None
+if not HAVE_NET or iw < 0:
+    print("  （略過：沒有 kicad-cli 或找不到那段線）")
+else:
+    FE.write_text(fe_r42, encoding="utf-8")
+    cut = _drop_sexpr(fe_r42, iw)
+    seg = fe_r42[iw:len(fe_r42) - len(cut) + iw]
+    ops = eco.classify("Edit", {"file_path": str(FE), "old_string": seg, "new_string": ""})
+    check("工具呼叫：刪那段線 → 改線路 → 變更單拒絕", [o["kind"] for o in ops] == ["rewire"]
+          and eco.decide(base_eco, ops)["decision"] == "deny", str(ops))
+    FE.write_text(cut, encoding="utf-8")
+    old = zkp.build_input(salt, schdiff.project_components(before), schdiff.project_components(PROJ), slots, ["R42"])
+    check("舊做法（葉子只有元件屬性）：斷線看不出來，會「證明」其他元件沒變", old["outside_refs"] == [],
+          str(old["outside_refs"]))
+    ca_w, sch_w = zkcommit.zk_components(PROJ)
+    b_wire = zkp.build_input(salt, cb, ca_w, slots, ["R42"])
+    check("葉子含接線：C52 的格子變了 → 敘述不成立，無法產生證明", b_wire["outside_refs"] == ["C52"]
+          and sch_w == zkp.SCHEME_PINS, str(b_wire["outside_refs"]))
+    check("其他同網路的元件（L5、C163、R42 的另一端）格子沒變：不會誤報整條網路",
+          not ({"L5", "C163"} & set(b_wire["outside_refs"])))
 
 ok_zk, why = zkp.available()
 if ok_zk:
@@ -312,6 +354,12 @@ if ok_zk:
         check("越界的輸入無法產生證明", False)
     except RuntimeError:
         check("越界的輸入無法產生證明", True)
+    if b_wire is not None:
+        try:
+            zkp.prove(b_wire["circuit_input"])
+            check("只刪一條線的輸入也無法產生證明", False)
+        except RuntimeError:
+            check("只刪一條線的輸入也無法產生證明", True)
 else:
     print(f"  （略過 Groth16 產生／驗證：{why}）")
 
