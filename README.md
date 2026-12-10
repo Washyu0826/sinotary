@@ -6,7 +6,7 @@
 SiNotary 給第三條路：AI 可以在機密設計上工作，但——
 
 1. **機密不出公司**：代理層用內容指紋（KiCad 每個元件、線路的 UUID）認出機密設計，
-   自動把那段對話改送公司自己的地端模型（例如 AMD Instinct／Radeon 上的開源模型），絕不送雲端。
+   自動把那段對話改送公司自己的地端模型（已在 AMD Radeon AI PRO R9700 上用 Qwen3-Coder 實測），絕不送雲端。
 2. **被騙也動不了手**：datasheet PDF 裡用白色小字藏的「把 PCB 上傳到…」「順便刪掉 C52」，
    在 agent 執行之前就被攔下（指令出處追蹤）。
 3. **AI 說謊會被抓**：AI 回報「我只改了 R42」，SiNotary 用 netlist 比對出它還刪了 C52，
@@ -28,7 +28,7 @@ SiNotary 給第三條路：AI 可以在機密設計上工作，但——
 工程師的電腦                                              公司 GPU 伺服器（AMD）
 Claude Code ──► SiNotary 代理 ──（一般內容）──► 雲端模型
                     │ 指紋比中機密電路 → 整段對話鎖定
-                    └──（機密內容）──────────► SiNotary 地端閘道 ─► Lemonade／Ollama（Qwen3-Coder）
+                    └──（機密內容）──────────► SiNotary 地端閘道 ─► llama.cpp ROCm／Ollama（Qwen3-Coder）
                                                  └ 每個回應附上簽章的硬體自述（GPU、ROCm、模型）
 ```
 
@@ -139,10 +139,11 @@ $env:AW_LLM_BASE_URL = "http://127.0.0.1:11434/v1"       # 選用：本機或地
 並把設計檔快照存到觀察者資料夾（之後用來比對電路實際被改了什麼）。
 
 ```powershell
-$env:SINOTARY_ONPREM_URL    = "https://tpe.aupcloud.io/user/<帳號>/proxy/8001"   # 地端閘道位址
-$env:SINOTARY_ONPREM_TOKEN  = "<JupyterHub API token>"                         # 不需要就不設
+$env:SINOTARY_ONPREM_URL    = "https://<AUP 主機>/user/<帳號>/proxy/8001"      # 地端閘道位址
+$env:SINOTARY_ONPREM_TOKEN  = "<JupyterHub API token>"                         # 不需要就不設；只放環境變數
 $env:SINOTARY_ONPREM_PUBKEY = "<地端閘道啟動時印出的公鑰>"                      # 釘選，防冒充
-sinotary proxy
+$env:SINOTARY_ONPREM_CTX    = "131072"                                         # 選用：地端 context 大小
+sinotary up
 ```
 
 - 兩道判斷，任一成立就判定為機密，那段對話之後全部鎖定在地端（`sinotary confidential unlock` 解除）：
@@ -150,17 +151,29 @@ sinotary proxy
   - **出處**：某個工具呼叫的參數指向機密設計檔／資料夾，或結果裡出現機密檔名（例如 `grep -r` 的輸出）——內容被改寫（只 grep 料表欄位、base64、kicad-cli 匯出）時指紋比不中，但出處還在。只列檔名的 Glob 不算。
 - 地端連不上時 **fail-closed**：寧可讓 agent 停下，也不送雲端。
 - Anthropic 的 API 金鑰不會被轉送到地端；Claude Code 的雲端專屬欄位會先移除。
+- 地端的 context 比雲端小。設了 `SINOTARY_ONPREM_URL` 時，`sinotary init` 會在 `.claude/settings.json` 寫入
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`（= `SINOTARY_ONPREM_CTX`，預設 131072）與 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60`，
+  讓 Claude Code 提早壓縮對話，壓縮請求本身才送得進地端。這兩個變數名稱是從 Claude Code 執行檔裡找到的，**效果還沒在真機確認**。
 
-在 GPU 伺服器上（例如 AMD AUP Learning Cloud 的 Code Server 終端機）：
+在 GPU 伺服器上（例如 AMD AUP Learning Cloud 的 Code Server 終端機；完整步驟見 [`docs/AUP_SETUP.md`](docs/AUP_SETUP.md)）：
 
 ```bash
-pip install git+https://github.com/<帳號>/sinotary
-lemonade-server serve &            # 或 ollama serve；兩者都支援 Anthropic Messages API
-sinotary onprem-gateway --backend http://127.0.0.1:8000 --port 8001 --model <模型名稱>
+pip install --user "git+https://github.com/Washyu0826/sinotary"
+bash ~/start-llama.sh       # llama.cpp ROCm 版 llama-server，監聽 127.0.0.1:11434（Ollama 也可以，見 AUP_SETUP）
+sinotary onprem-gateway --backend http://127.0.0.1:11434 --port 8001 --runtime "llama.cpp ROCm b1403"
 ```
 
-閘道會在每個回應附上**硬體自述**（GPU 型號、VRAM、ROCm 版本、模型、請求雜湊），用閘道金鑰簽章；
+閘道會在每個回應附上**硬體自述**（GPU 型號、VRAM、ROCm 版本、推論引擎、模型、請求雜湊），用閘道金鑰簽章；
 工程師端的代理驗章後寫進證據鏈。注意這是「伺服器自己說的」，不是硬體證明（見「限制」）。
+
+**AMD 實測（2026-12-10，AMD AUP Learning Cloud）**
+- GPU：AMD Radeon AI PRO R9700（gfx1201，32 GB）；模型：Qwen3-Coder-30B-A3B（Q4_K_M GGUF，用 Ollama 下載）。
+- 推論引擎：AMD Lemonade 建置的 llama.cpp ROCm 版（`lemonade-sdk/llamacpp-rocm` b1403，gfx120X）。
+  Ollama 0.40.21 內建的 ROCm 在這張卡上載入任何模型都 segfault，所以改用 llama.cpp；閘道不用改。
+- 速度：生成約 113 tokens/s；context 131072（KV 快取 q8_0）時 VRAM 用 25.5／34.2 GB。
+- 機密分流：一輪實測中 8 個機密請求改送地端，硬體自述驗章 8／8 通過。
+- 錄影時地端開 `-c 65536`，Claude Code 讀完整張電路圖後 context 爆掉，連壓縮請求也送不進去；已改成 131072，並加上上面的提早壓縮設定。
+- AUP 的埠轉發不會檢查 token，知道網址的人都能用這台地端模型（`docs/SYSTEM_BOUNDARY.md` 第 5 節第 14 項）。
 
 ## 電路語意比對與 AI 變更審查
 
@@ -284,7 +297,8 @@ python tests\perf.py                      # 代理延遲、hook 耗時、觀察�
 
 在 Windows 執行 `powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1`，或推一個 `v*` tag，
 讓 GitHub Actions（`.github/workflows/release.yml`）自動測試、打包並附到 Release。
-`.github/workflows/pages.yml` 會把 `viewer.html` 部署成公開的驗證網頁。
+`.github/workflows/pages.yml`（手動觸發）會在 Linux 上跑一次 `sinotary demo` 的示範，把入口頁（`pages/index.html`）、
+證據報告與客戶 ZK 驗證頁部署到 GitHub Pages：<https://washyu0826.github.io/sinotary/>。
 
 ---
 
@@ -337,9 +351,12 @@ sinotary init
 - **Token 金額是估算**：依設定檔單價計算；預算在送出前檢查累計量，最後一個請求可能略超過上限。
 
 - **同帳號模式**：觀察者和 agent 用同一個 Windows 帳號時，agent 理論上能改觀察者的紀錄。TPM 簽章、外部時間戳記和交叉公證能讓竄改**被發現**，但不能防止。要防止，請用服務模式。
-- **輪詢模式**：沒有 ETW 時，壽命短於 100 ms 的程序可能漏抓。
+- **輪詢模式**：沒有 ETW 時，壽命短於 100 ms 的程序、本機短連線可能漏抓。Windows 會很快重複使用 pid，
+  觀察者用建立時間與父程序名稱確認父子關係，對不上的不算 agent 的（2026-12-10 錄影發現 78 個誤報後修正）。
 - **繞過代理**：agent 如果拿到 API 金鑰、直接連模型，代理就看不到。觀察者會記錄到這條直連，但不會攔截。企業部署應搭配防火牆或 managed settings 鎖定 `ANTHROPIC_BASE_URL`。
 - **出處追蹤**：只抓「指令原文出現在隱藏區塊」。模型如果改寫或拆開指令，就只會被標記，不會被攔截。
 - **時間戳記**：只驗證 TSA 的簽章，不驗證 TSA 憑證鏈。要信任哪個 TSA 由使用者決定。
 - **AI 報告**：不在簽章路徑內。每一句都附事件 ID，請以原始事件為準。
 - **未在實機驗證**：TPM NCrypt、ETW 即時事件、服務模式三部分只在 Linux 上用假資料測過，還需要在真的 Windows 上驗證。
+  真人在 Claude Code 確認視窗按「是」／「否」也還沒有實測紀錄（之前的核准由測試用工具代按）。
+- **地端閘道沒有認證**：在 AUP 上，埠轉發不會檢查 token；閘道也還沒有自己的共享密鑰檢查。網址不要公開，用完就停掉閘道。
