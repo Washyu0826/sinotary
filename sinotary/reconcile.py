@@ -453,7 +453,8 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
                            or (parent == "runtime_internal" and base not in ("bash", "sh", "zsh", "cmd", "powershell", "pwsh"))):
             return parent, "由 " + {"hook": "hook", "mcp_server": "MCP server", "system_helper": "系統輔助程序",
                                     "runtime_internal": "執行環境內部程序"}[parent] + " 啟動"
-        if "${CLAUDE_PLUGIN_ROOT}" in cmd:
+        if "${CLAUDE_PLUGIN_ROOT}" in cmd or "/.claude/plugins/" in cmd.replace("\\", "/").lower():
+            # 外掛 hook 常是 bash -c node "${CLAUDE_PLUGIN_ROOT}/…"；bash 很短命，觀察者常只抓到 node 本身
             return "hook", "Claude Code 外掛的 hook"
         if any(hc and _cmd_seen_in(hc, cmd) for hc in hook_cmds):
             return "hook", "設定檔裡的 hook（觀察者啟動時已記錄）"
@@ -620,7 +621,10 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
         # 模型流量有走代理（代理有紀錄，且 agent 執行的每個工具呼叫都出現在代理看到的模型回應裡）時，
         # 同一個 Claude Code 直接連 Anthropic 的那幾條是帳號驗證、設定同步這類非模型流量。
         # 輪詢常抓不到本機短連線，所以不再要求「看到這個 pid 連過代理」。
-        if pid in via_proxy and not unmatched:
+        # 新版 Claude Code 把前台視窗（TUI）和實際跑對話的 session 分成不同程序：模型請求由 session 走代理，
+        # 前台只做帳號、設定這類連線。只要同一個專案裡有 agent 程序確實走代理、而且執行的工具呼叫全都在代理紀錄裡，
+        # 其他 Claude Code 程序直連 Anthropic 就是非模型流量（2026-12-10 amd2 實測）
+        if (pid in via_proxy or via_proxy) and not unmatched:
             n_calls = sum(1 for c in hook_calls if c.tool_use_id in model_tool_ids)
             for o in oids:
                 rep.annotations[o] = {"status": "runtime", "by": [], "note": "Claude Code 的帳號／設定連線（非模型請求）"}

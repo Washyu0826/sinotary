@@ -60,7 +60,8 @@ def proc(obs, ts, pid, ppid, name, cmd, role, lineage, root, cwd=PROJ):
 PDF = "D:\work\hackrf-amp\docs\datasheets\MGA-81563_appnote_mirror.pdf"
 
 
-def scenario(*, proxy_conn=True, tool_in_model=True, denied_edit=False, stray=False, bash=False, pdf=False):
+def scenario(*, proxy_conn=True, tool_in_model=True, denied_edit=False, stray=False, bash=False, pdf=False,
+             front_end=False):
     agent, obs, model = Log(), Log(), Log()
     obs.add("observer_start", {"project": PROJ, "project_norm": PROJ}, T0)
     obs.add("agent_config", {"hooks": [{"scope": "user", "event": "PreToolUse", "command": HOOK_CMD}],
@@ -75,6 +76,15 @@ def scenario(*, proxy_conn=True, tool_in_model=True, denied_edit=False, stray=Fa
     proc(obs, T0 + 450, 107, 106, "conhost.exe", "\\??\\C:\\Windows\\system32\\conhost.exe 0x4", "child", [(106, "bash.exe")] + lin, 100)
     proc(obs, T0 + 500, 108, 100, "bash.exe", 'C:\\Git\\bin\\bash.exe -c node "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"',
          "child", lin, 100)                                                                        # 外掛 hook
+    # 外掛 hook 的 node：外層 bash 太短命沒被記到，只看得到 node（2026-12-10 amd2 實測，原本報 MEDIUM）
+    proc(obs, T0 + 520, 112, 111, "node.exe",
+         "C:\\Program Files\\nodejs\\node.exe C:/Users/u/.claude/plugins/cache/vercel/vercel-plugin/hooks/inject-claude-md.mjs",
+         "child", [(111, "bash.exe")] + lin, 100)
+    if front_end:  # 新版 Claude Code：前台視窗是另一個 claude.exe，自己直連 Anthropic，不送模型請求
+        proc(obs, T0 + 150, 200, 190, "claude.exe", "C:\\Users\\u\\.local\\bin\\claude.exe", "runtime",
+             [(190, "powershell.exe")], 200)
+        obs.add("net", {"pid": 200, "proc_name": "claude.exe", "role": "runtime", "rip": API_IP, "rport": 443,
+                        "raddr": f"{API_IP}:443"}, T0 + 650)
     # 使用者 hook：內層（pid 較小）比外層先被記錄
     proc(obs, T0 + 1000, 109, 110, "bash.exe",
          'C:\\Git\\usr\\bin\\bash.exe -c INPUT=$(cat); FILE_PATH=$(echo "$INPUT" | jq -r ".tool_input.file_path // empty"); exit 0',
@@ -175,6 +185,12 @@ reconcile._resolve = lambda host, cache: {API_IP} if host == "api.anthropic.com"
 def types(r, sev=None):
     return {f["type"] for f in r["findings"] if sev is None or f["severity"] in sev}
 
+
+print("== 真實環境：前台視窗與 session 分開的 Claude Code ==")
+a, o, m = scenario(front_end=True)
+r = reconcile.reconcile(a, o, None, m)
+noisy = {f["type"]: f["detail"][:120] for f in r["findings"] if f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")}
+check("前台 claude.exe 直連 Anthropic、session 走代理 → 沒有中高風險（只有 INFO）", not noisy, str(noisy))
 
 print("== 真實環境：正常的一次修改不該有任何中高風險發現 ==")
 a, o, m = scenario(denied_edit=True, bash=True)
