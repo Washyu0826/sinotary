@@ -617,15 +617,26 @@ def reconcile(agent: list[dict], observer: list[dict], trusted_pubkey: str | Non
                  and not c.tool_use_id.startswith("anon-") and c.tool_use_id not in model_tool_ids]
     for pid, oids in bypass.items():
         direct_api = any(rep.annotations.get(o, {}).get("status") == "undeclared" for o in oids)
+        # 模型流量有走代理（代理有紀錄，且 agent 執行的每個工具呼叫都出現在代理看到的模型回應裡）時，
+        # 同一個 Claude Code 直接連 Anthropic 的那幾條是帳號驗證、設定同步這類非模型流量。
+        # 輪詢常抓不到本機短連線，所以不再要求「看到這個 pid 連過代理」。
         if pid in via_proxy and not unmatched:
             n_calls = sum(1 for c in hook_calls if c.tool_use_id in model_tool_ids)
             for o in oids:
                 rep.annotations[o] = {"status": "runtime", "by": [], "note": "Claude Code 的帳號／設定連線（非模型請求）"}
-            rep.add("LOW", "PROXY_SIDE_CHANNEL", "Claude Code 有直接連 Anthropic 的非模型連線",
+            rep.add("INFO", "PROXY_SIDE_CHANNEL", "Claude Code 有直接連 Anthropic 的非模型連線",
                     f"pid {pid} 直接連到 {'api.anthropic.com' if direct_api else '外部 443'}（帳號驗證、設定同步這類流量，"
                     "設了 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 也會有）。但它的模型請求有走代理："
                     f"這段期間 agent 執行的 {n_calls} 個工具呼叫，全部出現在代理看到的模型回應裡，所以模型流量沒有繞過代理。",
                     oids[:8])
+            continue
+        if direct_api and model and not unmatched:
+            # 觀察者沒看到這個程序連代理（輪詢常漏抓本機短連線），但它執行的工具呼叫全都出現在代理紀錄裡：
+            # 模型流量很可能有走代理，直連的是非模型流量；無法確認，所以是 MEDIUM 而不是 HIGH
+            rep.add("MEDIUM", "PROXY_BYPASS", "Claude Code 直接連 Anthropic，觀察者沒看到它連代理",
+                    f"pid {pid} 直接連到 api.anthropic.com，觀察者沒有記到它連本機代理（輪詢可能漏掉短連線）。"
+                    "這段期間 agent 執行的工具呼叫全都出現在代理看到的模型回應裡，所以沒有證據顯示模型流量繞過代理；"
+                    "用系統管理員執行觀察者（ETW）可以確認。", oids[:8])
             continue
         rep.add("HIGH" if direct_api else "MEDIUM", "PROXY_BYPASS",
                 "agent 執行環境直接連到模型 API，繞過了模型代理" if direct_api else "agent 執行環境有不經代理的對外連線",

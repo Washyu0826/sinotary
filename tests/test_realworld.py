@@ -181,7 +181,7 @@ a, o, m = scenario(denied_edit=True, bash=True)
 r = reconcile.reconcile(a, o, None, m)
 noisy = {f["type"]: f["detail"][:120] for f in r["findings"] if f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")}
 check("沒有 CRITICAL／HIGH／MEDIUM 發現", not noisy, str(noisy))
-check("直連 Anthropic 但模型流量有走代理 → 只是 LOW 的 PROXY_SIDE_CHANNEL", "PROXY_SIDE_CHANNEL" in types(r, ("LOW",)),
+check("直連 Anthropic 但模型流量有走代理 → 只是 INFO 的 PROXY_SIDE_CHANNEL", "PROXY_SIDE_CHANNEL" in types(r, ("INFO",)),
       str(types(r)))
 check("原子寫入（.tmp → 改名）算在這次 Edit 裡", "CLAIMED_NOT_OBSERVED" not in types(r)
       and "UNATTRIBUTED_FILE_CHANGE" not in types(r), str(types(r)))
@@ -250,7 +250,10 @@ check("沒有磁碟代號的路徑（Linux）大小寫不同 → 仍然是 TOOL_
 print("== 真正的問題仍然抓得到 ==")
 a, o, m = scenario(proxy_conn=False)
 r = reconcile.reconcile(a, o, None, m)
-check("agent 完全沒連代理、卻直連 Anthropic → HIGH PROXY_BYPASS", "PROXY_BYPASS" in types(r, ("HIGH",)), str(types(r)))
+# 2026-12-10 amd2 實測：輪詢抓不到本機短連線，Claude Code 的帳號／設定連線被報成 HIGH PROXY_BYPASS。
+# 判斷改看「工具呼叫是不是都出現在代理看到的模型回應裡」，不再要求觀察者看到 pid 連過代理。
+check("觀察者沒看到連代理，但工具呼叫全在代理紀錄裡 → MEDIUM（不是 HIGH）",
+      "PROXY_BYPASS" in types(r, ("MEDIUM",)) and "PROXY_BYPASS" not in types(r, ("HIGH",)), str(types(r)))
 a, o, m = scenario(tool_in_model=False)
 r = reconcile.reconcile(a, o, None, m)
 check("有連代理，但執行的工具呼叫代理沒看過 → HIGH PROXY_BYPASS＋CRITICAL FABRICATED_TOOL_CALL",
@@ -387,6 +390,47 @@ with tempfile.TemporaryDirectory() as _d:
     check("驗章失敗的理由寫出閘道與釘選兩把金鑰的指紋", not _v["valid"] and _v.get("gateway_key") in _v.get("reason", ""),
           str(_v))
     check("釘選正確的金鑰 → 通過", routing.verify_attestation(_att, _gw.public_b64())["valid"])
+
+
+print("== 觀察者：Windows 重複使用 pid，不能把別的程序算成 agent 的（2026-12-10 amd2 實測）==")
+import threading as _th  # noqa: E402
+import time  # noqa: E402
+import psutil as _ps  # noqa: E402
+from sinotary.observer import Observer as _Obs  # noqa: E402
+
+
+def _bare_observer():
+    ob = _Obs.__new__(_Obs)
+    ob.self_pid, ob.pid_lock = -1, _th.Lock()
+    ob.tracked, ob.track_ct, ob.names, ob.parent_of, ob.roots = {}, {}, {}, {}, {}
+    ob.known_pids, ob.project_norm = set(), "d:/nowhere/proj"
+    return ob
+
+
+_me = _ps.Process(os.getpid())
+_live_ct, _live_name = int(_me.create_time() * 1000), _me.name()
+_now = int(time.time() * 1000)
+ob = _bare_observer()
+ob.tracked[_me.pid], ob.track_ct[_me.pid], ob.names[_me.pid], ob.roots[_me.pid] = "child", _live_ct, _live_name, 1
+check("父程序就是當初追蹤的那一個 → 子程序算 agent 的",
+      ob._classify({"pid": 999991, "ppid": _me.pid, "name": "python.exe", "parent_name": _live_name,
+                    "create_ms": _now}) == "child")
+ob = _bare_observer()
+# 以前追蹤過的 conhost 用過這個 pid（建立時間較早）；現在這個 pid 是別的程序
+ob.tracked[_me.pid], ob.track_ct[_me.pid], ob.names[_me.pid], ob.roots[_me.pid] = "child", _live_ct - 600_000, "conhost.exe", 1
+role = ob._classify({"pid": 999992, "ppid": _me.pid, "name": "chrome.exe", "parent_name": _live_name,
+                     "create_ms": _now, "cwd": "C:/Program Files/Google/Chrome"})
+check("pid 被重用（建立時間不同）→ 子程序不算 agent 的，舊的追蹤也拿掉",
+      role is None and _me.pid not in ob.tracked, f"role={role}")
+ob = _bare_observer()
+ob.tracked[_me.pid], ob.track_ct[_me.pid], ob.names[_me.pid], ob.roots[_me.pid] = "child", None, "bash.exe", 1
+role = ob._classify({"pid": 999993, "ppid": _me.pid, "name": "git-remote-https.exe", "parent_name": "git.exe",
+                     "create_ms": _now})
+check("沒有建立時間可比時，父程序名字對不上也不算（bash 的 pid 被 git 用掉）", role is None, f"role={role}")
+ob = _bare_observer()
+ob.tracked[_me.pid], ob.track_ct[_me.pid], ob.names[_me.pid] = "child", _live_ct - 600_000, "conhost.exe"
+ob.scan_conns(_me.pid)
+check("連線掃描遇到被重用的 pid → 不記連線、停止追蹤", _me.pid not in ob.tracked)
 
 
 if FAILS:

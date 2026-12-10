@@ -71,6 +71,13 @@ def cmd_init(a) -> int:
         env["ANTHROPIC_CUSTOM_HEADERS"] = f"{proxy_mod.PROJECT_HEADER}: {project_id(proj)}"
         # 關掉遙測、錯誤回報等非必要連線：agent 執行環境應該只連本機代理，其他對外連線都值得注意
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+        from . import routing as _routing
+        if _routing.onprem_url():
+            # 機密對話一旦鎖定就整段送地端；地端模型的 context 比雲端小很多（2026-12-10 實測 llama.cpp 64K 爆掉，
+            # 連 compact 請求也送不進去）。告訴 Claude Code 較小的視窗並提早壓縮，壓縮請求本身才放得進地端。
+            ctx = os.environ.get("SINOTARY_ONPREM_CTX", "131072")
+            env.setdefault("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ctx)
+            env.setdefault("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "60")
         st = project_state_dir(proj)  # 先建好，代理才認得這個專案 ID
         try:  # 政策檔放在觀察者資料夾（不在專案裡，agent 改不到）；已經有就不覆蓋
             pol_p = st / "policy.json"
@@ -251,6 +258,8 @@ def cmd_uninstall(a) -> int:
     if proxy_mod.PROJECT_HEADER in env.get("ANTHROPIC_CUSTOM_HEADERS", ""):
         env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
         env.pop("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", None)
+        env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+        env.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
         if env.get("ANTHROPIC_BASE_URL", "").startswith("http://127.0.0.1:"):
             env.pop("ANTHROPIC_BASE_URL", None)
         if not env:

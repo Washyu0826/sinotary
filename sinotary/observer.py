@@ -146,6 +146,7 @@ class Observer:
         self.parent_of: dict[int, int | None] = {}  # 記過的父子關係（父程序結束後還能追祖先）
         self.names: dict[int, str | None] = {}
         self.roots: dict[int, int] = {}  # pid -> 所屬 agent（Claude Code 主程序）的 pid
+        self.track_ct: dict[int, int | None] = {}  # pid -> 建立時間（ms）；用來認出 pid 被別的程序重複使用
         self.seen_conns: set[tuple] = set()
         self.last_file: dict[str, tuple[str | None, float]] = {}
         self.last_agent_head: tuple[int, str] | None = None
@@ -353,6 +354,48 @@ class Observer:
             cur = nxt
         return out
 
+    def _same_proc(self, pid: int, p: "psutil.Process | None" = None) -> bool | None:
+        """目前用這個 pid 的程序，還是我們追蹤的那一個嗎？
+
+        Windows 很快就重複使用 pid：agent 的短命 bash／conhost 結束後，同一個 pid 可能立刻被
+        Chrome、別的終端機用掉；只看 pid 會把那些程序和連線算成 agent 的。
+        回傳 True／False；程序已結束或讀不到建立時間時回傳 None（無法判斷）。
+        """
+        ct = self.track_ct.get(pid)
+        if ct is None:
+            return None
+        try:
+            live = int((p or psutil.Process(pid)).create_time() * 1000)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return None
+        return abs(live - ct) <= 1500
+
+    def _forget(self, pid: int) -> None:
+        """pid 已經換成別的程序：不再追蹤，並讓新的程序重新分類。"""
+        self.tracked.pop(pid, None)
+        self.track_ct.pop(pid, None)
+        self.names.pop(pid, None)
+        self.parent_of.pop(pid, None)
+        with self.pid_lock:
+            self.known_pids.discard(pid)
+
+    def _parent_ok(self, ppid, info: dict) -> bool:
+        """ppid 指向的真的是我們追蹤的那個父程序（不是剛好重用了同一個 pid 的別的程序）。"""
+        if not isinstance(ppid, int):
+            return False
+        ct, child_ct = self.track_ct.get(ppid), info.get("create_ms")
+        if ct is not None and child_ct is not None and ct > child_ct + 1500:
+            return False  # 「父程序」比子程序還晚建立：pid 被重用了
+        same = self._same_proc(ppid)
+        if same is False:
+            self._forget(ppid)
+            return False
+        pname = info.get("parent_name")
+        known = self.names.get(ppid)
+        if pname and known and str(pname).lower() != str(known).lower():
+            return False  # 現在用這個 pid 的程序名字不一樣
+        return True
+
     def _agent_root(self, pid: int, role: str, lineage: list[dict]) -> int | None:
         """這個程序屬於哪一個 agent（Claude Code）：最近的 runtime 祖先；自己就是 runtime 而且上面沒有，就是自己。"""
         for a in lineage:
@@ -380,16 +423,23 @@ class Observer:
                 return "runtime"
             return None
         if ppid in self.tracked:
-            return "child"
-        if self.roots and any(a["pid"] in self.tracked for a in self._lineage(ppid, max_depth=6, cached_only=True)):
+            if self._parent_ok(ppid, info):
+                return "child"
+        elif self.roots and isinstance(ppid, int) and ppid in self.parent_of and self._parent_name_matches(ppid, info) \
+                and any(a["pid"] in self.tracked for a in self._lineage(ppid, max_depth=6, cached_only=True)):
             return "child"
         cwd = info.get("cwd")
         if cwd and self._in_project(cwd):
             return "project_cwd"
         return None
 
+    def _parent_name_matches(self, ppid: int, info: dict) -> bool:
+        pname, known = info.get("parent_name"), self.names.get(ppid)
+        return not (pname and known and str(pname).lower() != str(known).lower())
+
     def _track(self, pid: int, role: str, info: dict) -> None:
         self.tracked[pid] = role
+        self.track_ct[pid] = info.get("create_ms")
         self.parent_of[pid] = info.get("ppid")
         self.names[pid] = info.get("name")
         info["role"] = role
@@ -456,21 +506,24 @@ class Observer:
                     "exe": image, "cmdline": "", "cmdline_unavailable": True, "create_ms": chain.now_ms()}
         if hint and info.get("ppid") is None:
             info["ppid"] = hint.get("ppid")
+        try:
+            info["parent_name"] = psutil.Process(info["ppid"]).name()
+        except Exception:
+            pass
         role = self._classify(info)
         if not role:
             return
         info["lineage"] = self._lineage(info.get("ppid"))
         self._track(pid, role, info)
         info["source"] = source
-        try:
-            info["parent_name"] = psutil.Process(info["ppid"]).name()
-        except Exception:
-            pass
         self.emit("proc", info)
         self.scan_conns(pid)  # 新程序立刻看一次連線，降低漏抓
 
     def on_etw_connect(self, pid: int, ip: str, port: int) -> None:
         if pid not in self.tracked:
+            return
+        if self._same_proc(pid) is False:
+            self._forget(pid)
             return
         key = (pid, ip, port)
         with self.pid_lock:
@@ -512,6 +565,7 @@ class Observer:
                 for pid in list(self.tracked):
                     if pid not in pids:
                         self.tracked.pop(pid, None)
+                        self.track_ct.pop(pid, None)
                 with self.pid_lock:
                     self.known_pids &= pids
             except Exception as e:
@@ -521,6 +575,9 @@ class Observer:
     def scan_conns(self, pid: int) -> None:
         try:
             p = psutil.Process(pid)
+            if self._same_proc(pid, p) is False:  # pid 已被別的程序重用：那不是 agent 的連線
+                self._forget(pid)
+                return
             conns = p.net_connections(kind="inet")
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
             return
