@@ -21,6 +21,8 @@ import sys
 import time
 import uuid
 
+PY = [sys.executable, "_py"] if getattr(sys, "frozen", False) else [sys.executable]  # 打包版沒有 python
+
 proj = os.path.abspath(sys.argv[1])
 session = "demo-" + uuid.uuid4().hex[:8]
 env = dict(os.environ, CLAUDE_PROJECT_DIR=proj)
@@ -70,7 +72,7 @@ def model_turn(name=None, tool_input=None, say=None):
 def hook(event, **fields):
     payload = {"session_id": session, "hook_event_name": event, "cwd": proj,
                "permission_mode": "default", "transcript_path": os.path.join(proj, ".fake-transcript.jsonl"), **fields}
-    r = subprocess.run([sys.executable, "-m", "sinotary.hook"], input=json.dumps(payload).encode("utf-8"),
+    r = subprocess.run([*PY, "-m", "sinotary.hook"], input=json.dumps(payload).encode("utf-8"),
                        env=env, cwd=proj, check=False, stdout=subprocess.PIPE)
     return r.stdout.decode("utf-8", "replace")
 

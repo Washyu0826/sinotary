@@ -189,6 +189,11 @@ def cmd_doctor(a) -> int:
     return doctor.run(a.port, a.out, a.verbose)
 
 
+def cmd_demo(a) -> int:
+    from . import demo_cmd
+    return demo_cmd.run(a.out, not a.no_open)
+
+
 def cmd_gateway(a) -> int:
     from . import onprem_gateway
     onprem_gateway.serve(a.port, a.backend, a.model, a.simulated, a.key, a.bind, a.duration, a.runtime)
@@ -489,6 +494,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == [MARK]:  # 打包版的 hook 入口：sinotary.exe sinotary.hook
         from . import hook
         return hook.main()
+    if argv[:1] == ["_py"]:  # 打包版給 demo 子程序用的「python」
+        from .demo_cmd import py_shim
+        return py_shim(argv[1:])
     _utf8_console()
     p = argparse.ArgumentParser(prog="sinotary", description="SiNotary：AI agent 三證人稽核")
     p.add_argument("--project", default=os.getcwd(), help="專案資料夾（預設：目前資料夾）")
@@ -527,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("action", nargs="?", default="show", choices=["show", "rebuild", "unlock"])
     s.add_argument("--pattern", action="append", default=[])
     s.set_defaults(fn=cmd_confidential)
+
+    s = sub.add_parser("demo", help="離線示範（模擬 agent，不需要 API 金鑰）：HackRF 三幕，跑完開證據報告")
+    s.add_argument("--out", default=None, help="輸出資料夾（預設 ~/sinotary-demo）")
+    s.add_argument("--no-open", action="store_true", help="跑完不要自動開瀏覽器")
+    s.set_defaults(fn=cmd_demo)
 
     s = sub.add_parser("onprem-gateway", help="【放在 GPU 伺服器上】地端模型閘道：轉送並附上簽章的硬體自述")
     s.add_argument("--backend", default="http://127.0.0.1:8000", help="Lemonade／Ollama 的位址")
