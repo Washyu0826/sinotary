@@ -32,7 +32,8 @@ PROJ = TMP / "proj"
 shutil.copytree(REPO / "demo" / "hackrf-amp", PROJ)
 pid = project_id(PROJ)
 st = project_state_dir(PROJ)
-check(json.loads((st / "project.json").read_text(encoding="utf-8"))["path"] == str(PROJ.resolve()),
+# 用 samefile：Windows CI 的暫存資料夾是 8.3 短檔名（RUNNER~1），字串比較會不一致
+check(os.path.samefile(json.loads((st / "project.json").read_text(encoding="utf-8"))["path"], PROJ),
       "專案資料夾記下專案路徑（儀表板用來找回專案）")
 chain.append(agent_log_path(PROJ), "SessionStart", {"session_id": "s1"})
 
