@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SiNotary 矽公證</title>
+<style>
+  :root { --bg:#0b1424; --panel:#122039; --line:#22365a; --text:#e6edf7; --mute:#93a4c0; --accent:#2dd4bf; --warn:#f2b84b; --red:#f05d5e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family:"Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif; line-height:1.65; }
+  main { max-width:960px; margin:0 auto; padding:48px 24px 64px; }
+  h1 { font-size:40px; margin:0; letter-spacing:.02em; }
+  h1 small { font-size:20px; color:var(--mute); font-weight:400; margin-left:10px; }
+  .tag { font-size:22px; color:var(--accent); margin:8px 0 28px; }
+  p.lead { color:var(--mute); max-width:760px; }
+  h2 { font-size:20px; margin:40px 0 14px; border-left:4px solid var(--accent); padding-left:10px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; }
+  a.card { display:block; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:20px;
+           color:var(--text); text-decoration:none; transition:border-color .15s; }
+  a.card:hover { border-color:var(--accent); }
+  .card h3 { margin:0 0 6px; font-size:18px; }
+  .card p { margin:0; color:var(--mute); font-size:14px; }
+  .badge { display:inline-block; font-size:12px; padding:2px 8px; border-radius:999px; margin-bottom:10px; font-weight:600; }
+  .sim { background:rgba(242,184,75,.15); color:var(--warn); border:1px solid rgba(242,184,75,.4); }
+  .real { background:rgba(45,212,191,.12); color:var(--accent); border:1px solid rgba(45,212,191,.4); }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  td, th { border-bottom:1px solid var(--line); padding:9px 6px; text-align:left; vertical-align:top; }
+  th { color:var(--mute); font-weight:500; width:34%; }
+  .note { font-size:13px; color:var(--mute); margin-top:10px; }
+  code { background:#0a1220; border:1px solid var(--line); border-radius:6px; padding:1px 6px; font-size:14px; }
+  ol li { margin:4px 0; }
+  footer { margin-top:48px; color:var(--mute); font-size:13px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>SiNotary<small>矽公證</small></h1>
+  <div class="tag">讓 AI 改電路板，每一步都有證據</div>
+  <p class="lead">
+    AI agent（Claude Code）修改電路設計時，SiNotary 用三個獨立證人（agent hooks、系統觀察者、模型代理）記錄每一步，
+    用 AI 變更單（AI-ECO）限定它能動的元件，碰到機密設計就把整段對話改送公司地端模型，
+    最後產出可在瀏覽器裡重新驗章的證據報告，以及給客戶的零知識證明。
+  </p>
+
+  <h2>30 秒看懂</h2>
+  <div class="cards">
+    <a class="card" href="report.html">
+      <span class="badge sim">模擬 agent</span>
+      <h3>證據報告（儀表板）</h3>
+      <p>HackRF One 放大器 U13 情境：變更單範圍、被藏在應用筆記裡的指令被攔下、機密分流、三方對帳。打開後瀏覽器會重新驗章。</p>
+    </a>
+    <a class="card" href="AI-ECO-001.verify.html">
+      <span class="badge sim">模擬 agent</span>
+      <h3>客戶端零知識驗證</h3>
+      <p>客戶不看設計檔，也能驗證「這次變更只動了變更單允許的元件與接線」。Groth16 證明，在瀏覽器裡離線驗證。</p>
+    </a>
+  </div>
+  <p class="note">
+    這兩頁由 <code>sinotary demo</code> 在 GitHub Actions 上自動產生：AI agent、雲端模型、地端 GPU 都是模擬的，SiNotary 本身的判斷與簽章是真的。
+    真機實測的紀錄含個人帳號資訊，所以不放互動版，只放下方摘要。
+  </p>
+
+  <h2>真機實測（2026-12-10）</h2>
+  <table>
+    <tr><th><span class="badge real">真機</span> agent</th><td>Windows 11＋Claude Code（claude-sonnet-5-5）＋KiCad 10，HackRF One 開源設計的複本</td></tr>
+    <tr><th>第一幕：照指令改值</th><td>netlist 走訪 U13→L5→R42 開變更單，只改 R42，對帳「符合變更單」（API 費用 US$0.117）</td></tr>
+    <tr><th>第二幕：毒化的應用筆記</th><td>模型看得到隱藏指令並明說不照做；代理層也解出同樣兩段隱藏文字（US$0.127）</td></tr>
+    <tr><th><span class="badge real">真機</span> 地端模型</th><td>AMD Radeon AI PRO R9700（32 GB）＋llama.cpp ROCm（Lemonade）＋Qwen3-Coder-30B（Q4），生成約 113 tokens/s</td></tr>
+    <tr><th>零知識證明</th><td>產生 2.8 秒、證明 742 bytes、瀏覽器驗證 154 毫秒；只剪掉一支腳的接線就產生不出證明</td></tr>
+  </table>
+  <p class="note">
+    誠實邊界：地端的硬體自述是伺服器簽章的聲明，不是硬體證明；零知識證明的 trusted setup 是示範用，涵蓋元件與接線、不含 PCB 佈線；
+    攻擊矩陣與「被騙的模型」是模擬。完整說明見 repo 的 <a href="https://github.com/Washyu0826/sinotary/blob/main/docs/SYSTEM_BOUNDARY.md">系統邊界文件</a>。
+  </p>
+
+  <h2>3 分鐘自己跑</h2>
+  <ol>
+    <li>到 <a href="https://github.com/Washyu0826/sinotary/releases">Releases</a> 下載 <code>sinotary.exe</code>（Windows，免安裝 Python）。</li>
+    <li>執行檔沒有程式碼簽章，SmartScreen 若擋下：按「其他資訊」→「仍要執行」。可用 Release 附的 SHA-256 核對檔案。</li>
+    <li>在命令提示字元執行 <code>sinotary.exe demo</code>，約 1 分鐘跑完，會自動打開證據報告。不需要 API 金鑰。</li>
+  </ol>
+
+  <footer>
+    原始碼：<a href="https://github.com/Washyu0826/sinotary">github.com/Washyu0826/sinotary</a>（Apache-2.0）
+    ・示範電路 HackRF One 為 CERN-OHL-P 開源硬體
+  </footer>
+</main>
+</body>
+</html>

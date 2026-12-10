@@ -1,7 +1,7 @@
-name: verify-page
+name: pages
 
-# 只在手動觸發時跑：這個 repo 沒有開 GitHub Pages，推程式碼時自動部署只會失敗。
-# 要用的話先在 Settings → Pages 選 GitHub Actions，再從 Actions 頁面手動執行。
+# 公開展示網址：入口頁＋`sinotary demo` 產生的證據報告與客戶 ZK 驗證頁。
+# 示範在 Linux runner 上重跑（模擬 agent），所以網頁裡沒有任何本機路徑或個人帳號。
 on:
   workflow_dispatch:
 
@@ -9,6 +9,10 @@ permissions:
   contents: read
   pages: write
   id-token: write
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 jobs:
   deploy:
@@ -18,7 +22,24 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: mkdir -p site && cp sinotary/viewer.html site/index.html
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: python -m pip install .
+      - run: python demo/run_demo.py --hackrf
+      - name: Assemble site
+        run: |
+          set -e
+          R=demo/_run_hackrf
+          mkdir -p site
+          cp pages/index.html site/index.html
+          cp "$R/report.html" site/report.html
+          cp "$R"/for-customer/* site/
+          ls -la site
+          test -f site/AI-ECO-001.verify.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
