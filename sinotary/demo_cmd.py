@@ -52,6 +52,12 @@ def py_shim(argv: list[str]) -> int:
     """打包版的「python」：支援 `-c 程式碼`、`-m 模組`、`腳本.py` 三種用法。"""
     if not argv:
         return 2
+    # 打包版不吃 PYTHONIOENCODING：Windows 主控台若是 cp1252／cp950，印到 emoji 會崩潰
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     if argv[0] == "-c":
         sys.argv = ["-c", *argv[2:]]
         exec(compile(argv[1], "<string>", "exec"), {"__name__": "__main__"})
